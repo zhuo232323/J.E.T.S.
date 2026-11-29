@@ -6,6 +6,27 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.1] - 2026-11-29
+
+### Summary
+
+内置 jmcomic 内核库的更新方式：仓库历史压成单根提交后不能再 `git merge` 上游，
+改为从 PyPI 拉最新发布版 wheel、覆盖 `src/jmcomic`，并自动备份、可选代理。
+本次没有改动 HUD 运行逻辑。
+
+### Added
+
+- `tools/update-jmcomic.py`：检查 PyPI 最新版本（默认只读），`--apply` 时下载 wheel、
+  备份 `src/jmcomic` 到 `.hud/backup/jmcomic-<版本>-<时间>/`、解包覆盖，支持
+  `--version` 指定版本、`--proxy` / `JM_UPDATE_PROXY` 走代理，覆盖后刷新 git 索引。
+- `更新内核库.cmd`：双击运行「检查 → 覆盖 → 冒烟验证」，适合不想敲命令的场景。
+- `部署说明.md` 第三十三节：为什么用覆盖而不是 merge、更新/回滚步骤、更新后必须验证的三项。
+
+### Tests
+
+- 本次只新增运维脚本，HUD 代码未变；`tests\manual\run_all.py` 44 个文件全通过，
+  更新脚本自身用 `--apply --version 2.7.12` 跑过一次（覆盖后与仓库内容一致）。
+
 ## [2.0.0] - 2026-11-29
 
 ### Summary
