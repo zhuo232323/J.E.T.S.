@@ -77,6 +77,7 @@ from .checkin import CheckinError, CheckinManager  # noqa: E402
 from .webcheckin import WebCheckin  # noqa: E402
 from .memory import LIMIT_RANGES, MemoryError, MemoryStore  # noqa: E402
 from . import library as library_index  # noqa: E402
+from . import core_update as core_update_tool  # noqa: E402
 from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
@@ -729,6 +730,9 @@ class HudApp:
             self._login_at = 0
         self._account_auto = bool(_auth_cache.get("auto_login", True))
         self._proxy_alive_cache = {}
+        self._core_lock = threading.RLock()
+        self._core_cache = None
+        self._core_updating = False
         self.vpn = None
         try:
             self.vpn = VpnManager(ROOT, events=self.events.push)
@@ -1012,6 +1016,84 @@ class HudApp:
             return dict(base, mode="system", label="系统代理", warn=dead, proxy="", detail=detail)
         return dict(base, mode="direct", label="直连", warn=False, proxy="",
                     detail="JMComic 的请求直接连站点，没有使用代理")
+
+    # ---------- 内置内核库（jmcomic） ----------
+
+    def core_info(self, force=False):
+        """内置 jmcomic 的版本检查：10 分钟内复用缓存，force=True 时强制联网。"""
+        now = time.time()
+        with self._core_lock:
+            cached = dict(self._core_cache) if self._core_cache else None
+        if not force and cached and now - float(cached.get("_at") or 0) < 600:
+            cached.pop("_at", None)
+            cached["cached"] = True
+            return cached
+        if not force:
+            # 没缓存又没要求强制检查：只报本地版本，不联网（启动时不拖慢界面）
+            return {
+                "local": core_update_tool.local_version(), "latest": "", "newer": False,
+                "url": "", "error": "", "proxy": "", "checked_at": "", "cached": False,
+            }
+        info = core_update_tool.check()
+        info["cached"] = False
+        with self._core_lock:
+            self._core_cache = dict(info, _at=now)
+        if info.get("error"):
+            LOG.warning("检查内核库版本失败：%s", info["error"])
+        else:
+            LOG.info("检查内核库：本地 %s，PyPI %s", info.get("local"), info.get("latest"))
+        return dict(info)
+
+    def core_update_async(self, version=""):
+        """后台把内置内核库更新到 PyPI 最新版；结束时 push `core` 事件。"""
+        if self._core_updating:
+            raise ValueError("内核库正在更新，请稍候")
+        if self.task is not None or self.queue:
+            raise ValueError("下载队列还没清空，等下载结束再更新内核库")
+        self._core_updating = True
+        target = str(version or "").strip()
+
+        def _run():
+            def progress(stage, percent, message):
+                self.events.push("core", action="progress", percent=percent, message=message)
+
+            try:
+                LOG.info("开始更新内置内核库（目标：%s）", target or "PyPI 最新")
+                self.events.push("log", level="info", source="hud", text="开始更新内置内核库（jmcomic）…")
+                result = core_update_tool.apply(target, progress=progress)
+                if result.get("error"):
+                    message = "更新内核库失败：%s" % result["error"]
+                    LOG.warning(message)
+                    self.events.push("log", level="warning", source="hud", text=message)
+                    self.events.push("core", action="update", ok=False, error=result["error"])
+                    return
+                info = {
+                    "local": result.get("after") or core_update_tool.local_version(),
+                    "latest": result.get("version") or "",
+                    "newer": False,
+                    "url": "",
+                    "error": "",
+                    "proxy": core_update_tool.resolve_proxy(),
+                    "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "cached": False,
+                }
+                with self._core_lock:
+                    self._core_cache = dict(info, _at=time.time())
+                if result.get("changed"):
+                    text = "内核库已更新：%s → %s，重启 HUD 后生效（备份 %s）" % (
+                        result.get("before"), result.get("after"), result.get("backup") or "无")
+                    LOG.info(text)
+                    self.events.push("log", level="info", source="hud", text=text)
+                self.events.push("core", action="update", ok=True, changed=bool(result.get("changed")),
+                                 info=info, backup=result.get("backup") or "")
+            except Exception as exc:  # noqa: BLE001
+                LOG.exception("更新内核库异常")
+                self.events.push("log", level="error", source="hud", text="更新内核库异常：%s" % exc)
+                self.events.push("core", action="update", ok=False, error=str(exc))
+            finally:
+                self._core_updating = False
+
+        threading.Thread(target=_run, name="core-update", daemon=True).start()
 
     def status(self):
         option = self.option()

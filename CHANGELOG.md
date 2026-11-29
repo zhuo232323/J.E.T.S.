@@ -6,6 +6,31 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.2] - 2026-11-29
+
+### Summary
+
+设置页新增「内核库（jmcomic）」卡片：一键检查 PyPI 上有没有新版本，并可在界面里直接更新
+（覆盖 `src/jmcomic`、自动备份、重启生效）。检查与更新走的是和命令行脚本同一套代码。
+
+### Added
+
+- `hud/core_update.py`：纯标准库的检查/更新模块，HUD 与 `tools/update-jmcomic.py` 共用。
+  自动探测本机 `127.0.0.1:7890` 代理，失败再退回直连；覆盖前备份到 `.hud/backup/jmcomic-<版本>-<时间>/`。
+- `HudApp.core_info(force=False)`：10 分钟缓存；`HudApp.core_update_async()`：后台线程更新，
+  push `core` 事件（`action=progress / update`），下载队列非空时拒绝更新。
+- 路由：`GET /api/core`（读缓存）、`GET /api/core?force=1`、`POST /api/core/check`、`POST /api/core/update`。
+- 界面：设置 →「本地库与系统」→「内核库（jmcomic）」卡片，显示内置版本 / PyPI 最新 / 检查时间，
+  「检查更新」与「更新到 x.y.z」按钮，进度与结果写在卡片提示里。
+- `tools/update-jmcomic.py` 改为调用同一模块，新增 `--force`。
+
+### Tests
+
+- 新增 `tests/manual/test_core_update.py` 15 项：版本号比较、本地版本读取、检查结果（有新版/同版/查询失败）、
+  代理优先级（显式 / 环境变量 / 自动探测）、覆盖流程（替换、清旧文件、备份、同版本 no-op、`force` 重装、
+  下载失败回滚、进度回调）。
+- `run_all.py` 45 个文件全通过；`node --check` 与 `check_html.py`（229 个 id）无错误。
+
 ## [2.0.1] - 2026-11-29
 
 ### Summary

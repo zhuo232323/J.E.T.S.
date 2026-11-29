@@ -282,6 +282,73 @@ async function refreshStatus() {
   } catch (e) { /* 服务可能正在重启 */ }
 }
 
+/* ------------------------------------------------------ 内核库（jmcomic） */
+
+const CORE_HINT_DEFAULT = '内置库是 HUD 的下载核心。更新会从 PyPI 拉最新发布版覆盖 src\\jmcomic，'
+  + '覆盖前自动备份到 .hud\\backup\\，重启 HUD 后生效；下载队列没清空时不允许更新。';
+
+function renderCore(core) {
+  const info = core || {};
+  state.core = info;
+  const rows = [['内置版本', info.local || '?']];
+  rows.push(['PyPI 最新', info.error ? '查询失败' : (info.latest || '未检查')]);
+  if (info.checked_at) rows.push(['检查时间', info.checked_at + (info.cached ? '（缓存）' : '')]);
+  $('#coreKv').innerHTML = rows.map(([key, value]) =>
+    '<div><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>').join('');
+
+  const apply = $('#btnCoreApply');
+  const newer = !!info.newer && !!info.latest;
+  apply.hidden = !newer;
+  apply.disabled = false;
+  apply.textContent = newer ? ('更新到 ' + info.latest) : '更新内核库';
+  apply.dataset.version = newer ? info.latest : '';
+
+  let hint = CORE_HINT_DEFAULT;
+  if (info.error) {
+    hint = '检查失败：' + info.error + '。网络不通时可以先打开 VPN 再点「检查更新」'
+      + '（脚本会自动探测 127.0.0.1:7890 代理）。';
+  } else if (newer) {
+    hint = '发现新版本 ' + info.latest + '（当前 ' + info.local + '）。'
+      + '更新前会自动备份；更新完需要重启 HUD 才会用上新版本。';
+  } else if (info.latest) {
+    hint = '已是最新：' + info.local + '。'
+      + (info.proxy ? '（经代理 ' + info.proxy + ' 查询）' : '（直连查询）');
+  }
+  $('#coreHint').textContent = hint;
+}
+
+async function refreshCore(force) {
+  const button = $('#btnCoreCheck');
+  button.disabled = true;
+  button.textContent = force ? '检查中…' : '检查更新';
+  try {
+    const result = force ? await api('/api/core/check', {}, 'POST', 120000) : await api('/api/core');
+    renderCore(result.core);
+  } catch (e) {
+    toast('检查内核库失败：' + e.message, 'err');
+  } finally {
+    button.disabled = false;
+    button.textContent = '检查更新';
+  }
+}
+
+async function applyCoreUpdate() {
+  const version = $('#btnCoreApply').dataset.version || '';
+  if (!version) return;
+  if (!window.confirm('把内置 jmcomic 更新到 ' + version + '？\n'
+    + '会覆盖 src\\jmcomic（先自动备份），更新后需要重启 HUD 生效。')) return;
+  const button = $('#btnCoreApply');
+  button.disabled = true;
+  $('#coreHint').textContent = '正在更新内核库…';
+  try {
+    await api('/api/core/update', { version });
+  } catch (e) {
+    button.disabled = false;
+    toast('更新失败：' + e.message, 'err');
+    $('#coreHint').textContent = '更新失败：' + e.message;
+  }
+}
+
 /* ---------------------------------------------------------------- 搜索 */
 
 function setSearchMeta(text) {
@@ -3551,6 +3618,29 @@ function handleEvent(event) {
     case 'repair_scan':
       if (event.scan) renderRepairScan(event.scan);
       break;
+    case 'core':
+      if (event.action === 'progress') {
+        const hint = $('#coreHint');
+        if (hint) hint.textContent = event.message || '正在更新内核库…';
+        const apply = $('#btnCoreApply');
+        if (apply) apply.disabled = true;
+        break;
+      }
+      if (event.action === 'update') {
+        const apply = $('#btnCoreApply');
+        if (event.ok) {
+          toast(event.changed ? '内核库已更新，重启 HUD 生效' : '内核库已是最新', 'ok');
+          if (event.info) renderCore(event.info);
+          $('#coreHint').textContent = event.changed
+            ? '已更新到 ' + ((event.info || {}).local || '') + '，重启 HUD 后生效。'
+            : '已是最新版本。';
+        } else {
+          toast('更新内核库失败：' + (event.error || ''), 'err');
+          $('#coreHint').textContent = '更新失败：' + (event.error || '未知错误');
+          if (apply) apply.disabled = false;
+        }
+      }
+      break;
     case 'account':
       renderAccount(event.account);
       break;
@@ -4122,6 +4212,8 @@ function bindUI() {
   $('#btnOpenLogDir').addEventListener('click', () =>
     api('/api/logs/open', {}).catch((e) => toast(e.message, 'err')));
   $('#btnDiagnostics').addEventListener('click', showDiagnostics);
+  $('#btnCoreCheck').addEventListener('click', () => refreshCore(true));
+  $('#btnCoreApply').addEventListener('click', applyCoreUpdate);
 
   $('#btnReaderClose').addEventListener('click', closeReader);
   $('#btnReaderMode').addEventListener('click', toggleReaderMode);
@@ -4154,7 +4246,7 @@ async function init() {
     updateTask(status.task);
     await Promise.all([loadLibrary(), loadLibraryTags(), loadSettings(), loadAccount(true), loadTranslate(true),
       loadCoverSettings(true), loadNetwork(true), loadMemory(true), refreshProxyStatus(),
-      refreshVpn(false), loadSchedule(true), refreshRepairScan()]);
+      refreshVpn(false), loadSchedule(true), refreshRepairScan(), refreshCore(false)]);
     appendLog('HUD 已就绪：jmcomic ' + status.jmcomic + ' · ' + status.base_dir, 'info');
   } catch (e) {
     appendLog('连接后端失败：' + e.message, 'error');

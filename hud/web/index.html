@@ -506,6 +506,15 @@
         <div class="hint">只影响「库」标签页的排列方式，立即生效并保存在本机浏览器；封面图从本地缩略图读取，不额外联网。关闭后仍可阅读、打开、导出和勾选批量操作。</div>
       </div>
       <div class="card">
+        <div class="section-title">内核库（jmcomic）</div>
+        <div class="kv" id="coreKv"></div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn ghost" id="btnCoreCheck">检查更新</button>
+          <button class="btn primary" id="btnCoreApply" hidden>更新内核库</button>
+        </div>
+        <div class="hint" id="coreHint">内置库是 HUD 的下载核心。更新会从 PyPI 拉最新发布版覆盖 src\jmcomic，覆盖前自动备份到 .hud\backup\，重启 HUD 后生效；下载队列没清空时不允许更新。</div>
+      </div>
+      <div class="card">
         <div class="section-title">运行信息</div>
         <div class="kv" id="aboutKv"></div>
       </div>

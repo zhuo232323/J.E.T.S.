@@ -159,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, **app.queue_snapshot()})
         if path == "/api/repair/scan":
             return self._json({"ok": True, "scan": app.repair_scan_status()})
+        if path == "/api/core":
+            return self._json({"ok": True, "core": app.core_info(query.get("force") in ("1", "true", "yes"))})
         if path == "/api/chapters":
             return self._json(app.chapters(query.get("rel", "")))
         if path == "/api/pages":
@@ -256,6 +258,11 @@ class Handler(BaseHTTPRequestHandler):
                                    bool(body.get("auto_queue", True)))})
         if path == "/api/repair/scan/cancel":
             return self._json({"ok": True, "scan": app.cancel_repair_scan()})
+        if path == "/api/core/check":
+            return self._json({"ok": True, "core": app.core_info(True)})
+        if path == "/api/core/update":
+            app.core_update_async(body.get("version", ""))
+            return self._json({"ok": True, "started": True})
         if path == "/api/download/queue":
             return self._json({"ok": True, **app.queue_snapshot()})
         if path == "/api/download/cancel":
