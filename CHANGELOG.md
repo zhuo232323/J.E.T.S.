@@ -6,6 +6,30 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.6] - 2026-11-29
+
+### Summary
+
+修复搜索页多选下载：勾选超过 5 本时「下载选中」不再变灰，会像下载页手动输入一样，
+把这一批按每任务最多 5 本平均拆成多个任务。1.9.3 的后端拆分逻辑一直是对的，
+问题出在搜索页前端还留着「一次最多 5 本」的旧拦截。
+
+### Fixed
+
+- `hud/web/app.js` 新增 `MAX_SUBMIT_IDS = 200`，与 `hud/core.py` 的单次提交上限对齐。
+- `updateSearchPicked()`：上限判断从写死的 `5` 改为 `MAX_SUBMIT_IDS`；选中 6～200 本时
+  「下载选中」保持可用，超过 200 本才禁用并提示「一次最多 200 本」。
+- `downloadPicked()`：删掉「超过 5 本就 toast 报错返回」的分支，改为只在超过 200 本时拒绝；
+  其余数量原样写入 `#downloadIds` 交给 `startDownload()`，由 `/api/download` 拆任务后提示
+  「已平均拆成 N 个任务（每个最多 5 个）」。
+
+### Tests
+
+- 新增 `tests/manual/test_search_pick_ui.js`：选中数文案与按钮状态（0 / 5 / 12 / 200 / 201 本）、
+  12 本放行且 id 原样透传、201 本拦下并提示 200 上限、多任务拆分 toast。
+- `run_all.py` 45 个 python 文件全通过；12 个前端 UI 测试全通过；`node --check` 与
+  `check_html.py`（227 个 id）无错误。
+
 ## [2.0.5] - 2026-11-29
 
 ### Summary

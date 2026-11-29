@@ -5,6 +5,10 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/* 与后端 hud/core.py 的 MAX_SUBMIT_IDS 对齐：单选一次最多提交 200 个，
+   超过的部分由后端按 MAX_TASK_IDS = 5 平均拆成多个任务。 */
+const MAX_SUBMIT_IDS = 200;
+
 const state = {
   status: null,
   lastSeq: 0,
@@ -581,8 +585,9 @@ function renderLocal() {
 
 function updateSearchPicked() {
   const count = state.picked.size;
-  const over = count > 5;
-  $('#searchPicked').textContent = '已选 ' + count + (over ? '（一次最多 5 本）' : ' 本');
+  const over = count > MAX_SUBMIT_IDS;
+  $('#searchPicked').textContent = '已选 ' + count +
+    (over ? '（一次最多 ' + MAX_SUBMIT_IDS + ' 本）' : ' 本');
   $('#btnDownloadPicked').disabled = count === 0 || over;
   $('#btnSearchClear').disabled = count === 0;
   const search = state.lastSearch;
@@ -617,8 +622,8 @@ function toggleSelectAll() {
 async function downloadPicked() {
   const ids = Array.from(state.picked);
   if (!ids.length) return;
-  if (ids.length > 5) {
-    toast('一次最多下载 5 本，请分两批或使用定时任务', 'err');
+  if (ids.length > MAX_SUBMIT_IDS) {
+    toast('一次最多提交 ' + MAX_SUBMIT_IDS + ' 本，请分批或交给定时任务', 'err');
     return;
   }
   $('#downloadIds').value = ids.join(' ');
