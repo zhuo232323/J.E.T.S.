@@ -1609,6 +1609,11 @@ function updateLibrarySelection() {
   $('#libSelected').textContent = '已选 ' + count;
   $('#btnLibRename').disabled = count !== 1;
   $('#btnLibDelete').disabled = count === 0;
+  const menuDelete = $('#libMenuDeleteSelected');
+  if (menuDelete) {
+    menuDelete.textContent = count ? '删除选中（' + count + ' 个）' : '删除选中（未选中）';
+    menuDelete.disabled = count === 0;
+  }
   const repair = repairTargets();
   const repairBtn = $('#btnLibRepair');
   if (repairBtn) {
@@ -1725,6 +1730,85 @@ function deleteSelected() {
     toast('已移入回收站：' + result.deleted.length + ' 个', 'ok');
     state.selected.clear();
     await loadLibrary();
+  });
+}
+
+function closeLibDeleteMenu() {
+  const menu = $('#libDeleteMenu');
+  if (menu) menu.hidden = true;
+  const more = $('#btnLibDeleteMore');
+  if (more) more.setAttribute('aria-expanded', 'false');
+}
+
+function toggleLibDeleteMenu() {
+  const menu = $('#libDeleteMenu');
+  if (!menu) return;
+  if (!menu.hidden) {
+    closeLibDeleteMenu();
+    return;
+  }
+  updateLibrarySelection();
+  menu.hidden = false;
+  const more = $('#btnLibDeleteMore');
+  if (more) more.setAttribute('aria-expanded', 'true');
+}
+
+/* 重复车号报告里把「张数 / 大小」拼成一行提示。 */
+function duplicateMeta(item) {
+  const parts = [];
+  const count = Number((item && item.count) || 0);
+  const expect = Number((item && item.expect) || 0);
+  if (count) parts.push(count + ' 张');
+  if (expect && expect > count) parts.push('官网 ' + expect + ' 页');
+  if (item && item.size_human) parts.push(item.size_human);
+  return parts.length ? '（' + parts.join(' / ') + '）' : '';
+}
+
+async function openDuplicatesModal() {
+  closeLibDeleteMenu();
+  let report;
+  try {
+    report = await api('/api/library/duplicates', {});
+  } catch (e) {
+    toast('检查重复车牌号失败：' + e.message, 'err');
+    return;
+  }
+  const groups = (report && report.groups) || [];
+  const removable = Number((report && report.removable) || 0);
+  if (!groups.length) {
+    toast('没有重复车牌号的目录', 'info');
+    return;
+  }
+  const rows = groups.map((group) => {
+    const keep = group.keep || {};
+    const others = group.others || [];
+    return '<div class="dup-group">' +
+      '<div class="dup-head">' + esc(group.id) + (group.title ? ' · ' + esc(group.title) : '') + '</div>' +
+      '<div class="dup-keep">保留：' + esc(keep.rel || '') + duplicateMeta(keep) + '</div>' +
+      '<div class="dup-drop">删除：' +
+      others.map((item) => esc(item.rel || '') + duplicateMeta(item)).join('<br>') + '</div>' +
+      '</div>';
+  }).join('');
+  openModal('<h2>删除重复车牌号本子</h2>' +
+    '<div class="modal-sub">同一车牌号有多个目录时，保留最完整的一份（页数齐全 → 图片多 → 占用大 → 时间新），' +
+    '其余 ' + removable + ' 个目录移入回收站，可从回收站恢复。</div>' +
+    '<div class="pick-list">' + rows + '</div>' +
+    '<div class="modal-actions"><button class="btn ghost" id="dupCancel">取消</button>' +
+    '<button class="btn danger" id="dupOk">移入回收站（' + removable + ' 个）</button></div>');
+  $('#dupCancel').addEventListener('click', closeModal);
+  $('#dupOk').addEventListener('click', async () => {
+    $('#dupOk').disabled = true;
+    try {
+      const result = await api('/api/library/delete-duplicates', {});
+      const deleted = (result && result.deleted) || [];
+      toast('已清理重复本子：' + deleted.length + ' 个（可从回收站恢复）', 'ok');
+      state.selected.clear();
+      await loadLibrary();
+      closeModal();
+    } catch (e) {
+      toast(e.message, 'err');
+      $('#dupOk').disabled = false;
+    }
   });
 }
 
@@ -4241,6 +4325,34 @@ function bindUI() {
   $('#btnLibRename').addEventListener('click', renameSelected);
   $('#btnLibRepair').addEventListener('click', repairSelected);
   $('#btnLibDelete').addEventListener('click', deleteSelected);
+  const libDeleteMore = $('#btnLibDeleteMore');
+  if (libDeleteMore) {
+    libDeleteMore.addEventListener('click', (event) => {
+      if (event && event.stopPropagation) event.stopPropagation();
+      toggleLibDeleteMenu();
+    });
+  }
+  const libMenuDeleteSelected = $('#libMenuDeleteSelected');
+  if (libMenuDeleteSelected) {
+    libMenuDeleteSelected.addEventListener('click', () => {
+      closeLibDeleteMenu();
+      deleteSelected();
+    });
+  }
+  const libMenuDedupe = $('#libMenuDedupe');
+  if (libMenuDedupe) {
+    libMenuDedupe.addEventListener('click', () => {
+      closeLibDeleteMenu();
+      openDuplicatesModal();
+    });
+  }
+  document.addEventListener('click', (event) => {
+    const menu = $('#libDeleteMenu');
+    if (!menu || menu.hidden) return;
+    const target = event && event.target;
+    if (target && target.closest && target.closest('#libDeleteSplit')) return;
+    closeLibDeleteMenu();
+  });
   $('#btnLibMkdir').addEventListener('click', () => promptModal(
     '新建文件夹', '在下载根目录创建', '',
     async (name) => {

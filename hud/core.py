@@ -1445,8 +1445,8 @@ class HudApp:
 
     # ---------- 本地库 / 阅读
 
-    def library(self, sort="time", order="desc", tag="", q=""):
-        """本地库列表：车号/标题/TAG/日期 + 排序 + 关键词与 TAG 过滤。"""
+    def _library_entries(self):
+        """扫描下载根目录并合成条目（车号/标题/TAG/日期），列表与去重共用。"""
         base = self.base_dir
         raw = jmsearch.scan_local(str(base), "")
         listed = {item["rel"] for item in raw}
@@ -1471,7 +1471,12 @@ class HudApp:
             entry = dict(item)
             entry["cover"] = self._rel(cover) if cover else None
             scanned.append(entry)
-        entries = library_index.build_items(scanned, albums)
+        return library_index.build_items(scanned, albums)
+
+    def library(self, sort="time", order="desc", tag="", q=""):
+        """本地库列表：车号/标题/TAG/日期 + 排序 + 关键词与 TAG 过滤。"""
+        base = self.base_dir
+        entries = self._library_entries()
         # TAG 面板基于关键词过滤后的全集统计：切换 TAG 时标签不会忽隐忽现。
         scoped = library_index.filter_items(entries, q, "")
         groups = library_index.facets(scoped)
@@ -1630,6 +1635,79 @@ class HudApp:
         LOG.info("移入回收站: %s", ", ".join(deleted))
         self._publish_library_change("删除目录")
         return {"ok": True, "deleted": deleted}
+
+    @staticmethod
+    def _duplicate_item(item):
+        """重复车号报告里给前端看的精简条目。"""
+        return {
+            "rel": str(item.get("rel") or ""),
+            "title": item.get("album_title") or item.get("title") or "",
+            "count": int(item.get("count") or 0),
+            "expect": int(item.get("expect") or 0),
+            "size": int(item.get("size") or 0),
+            "size_human": item.get("size_human") or library_index.human_size(item.get("size")),
+            "added": item.get("added") or "",
+        }
+
+    def library_duplicates(self):
+        """列出同一车号出现多个目录的分组：保留最完整的一份，其余可清理。
+
+        只读操作：不改动文件，前端拿这份报告给用户确认。
+        """
+        try:
+            entries = self._library_entries()
+        except Exception:  # noqa: BLE001
+            LOG.exception("扫描本地库查找重复车号失败")
+            return {"ok": True, "groups": [], "ids": [], "removable": 0,
+                    "size": 0, "size_human": "0 B"}
+        groups = []
+        removable = 0
+        total_size = 0
+        for row in library_index.duplicate_groups(entries):
+            keep = self._duplicate_item(row["keep"])
+            others = [self._duplicate_item(item) for item in row["others"]]
+            size = sum(item["size"] for item in others)
+            removable += len(others)
+            total_size += size
+            groups.append({
+                "id": row["id"],
+                "title": keep["title"],
+                "keep": keep,
+                "others": others,
+                "count": len(others),
+                "size": size,
+                "size_human": library_index.human_size(size),
+            })
+        return {
+            "ok": True,
+            "groups": groups,
+            "ids": [row["id"] for row in groups],
+            "removable": removable,
+            "size": total_size,
+            "size_human": library_index.human_size(total_size),
+        }
+
+    def delete_library_duplicates(self, ids=None):
+        """把「同一车号的多余目录」移入回收站，每个车号保留最完整的一份。
+
+        `ids` 为空时处理全部重复车号；服务端重新扫描，不信任前端传来的 rel。
+        """
+        wanted = {str(item).strip() for item in (ids or []) if str(item).strip()}
+        report = self.library_duplicates()
+        rels = []
+        kept = []
+        for group in report["groups"]:
+            if wanted and group["id"] not in wanted:
+                continue
+            kept.append({"id": group["id"], "rel": group["keep"]["rel"]})
+            rels.extend(item["rel"] for item in group["others"])
+        if not rels:
+            raise ValueError("没有重复车牌号的目录")
+        result = self.delete_library(rels)
+        result["kept"] = kept
+        result["groups"] = len(kept)
+        LOG.info("清理重复车号：%s 组，移入回收站 %s 个", len(kept), len(rels))
+        return result
 
     def mkdir_library(self, parent_rel, name):
         parent = self._resolve(parent_rel) if parent_rel else self.base_dir

@@ -6,6 +6,35 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.10] - 2026-11-29
+
+### Summary
+
+库页的「删除」按钮多了一个下拉选项「删除重复车牌号本子」：同一个车牌号在库里存了多份目录时，
+保留最完整的一份，其余一次性移入回收站（可从回收站恢复）。保留规则是「页数齐全 → 图片多 →
+占用大 → 时间新」，删除前会列出每一组的保留与删除明细让用户确认。
+
+### Added
+
+- `hud/library.py`：新增 `human_size()`、`_duplicate_rank()` 与 `duplicate_groups()`，按车号分组
+  并排出最该保留的一份；没有车号的目录不参与，单目录不成组。
+- `hud/core.py`：抽出 `_library_entries()`（本地库扫描 + 记忆合并，列表与去重共用）；
+  新增 `library_duplicates()`（只读报告：分组、可清理数量与占用）与
+  `delete_library_duplicates()`（服务端重新扫描，不信任前端传来的目录名）。
+- `hud/server.py`：新增 `GET /api/library/duplicates` 与 `POST /api/library/delete-duplicates`。
+- `hud/web/index.html` / `style.css` / `app.js`：删除按钮改成「删除 + ▾」分离按钮，下拉菜单含
+  「删除选中（N 个）」与「删除重复车牌号本子…」；新增 `.menu` / `.split` 样式与
+  `toggleLibDeleteMenu()` / `closeLibDeleteMenu()` / `duplicateMeta()` / `openDuplicatesModal()`，
+  点击菜单外自动收起，确认弹窗列出 `保留：` / `删除：` 明细。
+
+### Tests
+
+- 新增 `tests/manual/test_library_dedupe.py`：分组保留规则（完整性优先、图片数/大小/时间兜底）、
+  无车号不参与、单目录不成组、报告结构、只删多余目录、`ids` 过滤、无重复时抛错、扫描失败返回空报告。
+- 新增 `tests/manual/test_library_dedupe_ui.js`：菜单项文案与禁用态随选中数量变化、箭头开合与
+  `aria-expanded`、点空白处关菜单、确认弹窗的保留/删除明细、确认后调用去重接口并刷新库列表、
+  无重复只提示不开弹窗、接口失败的提示，以及 HTML / CSS / 事件绑定的静态接线。
+
 ## [2.0.9] - 2026-11-29
 
 ### Summary

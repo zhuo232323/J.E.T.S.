@@ -152,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.library(
                 query.get("sort", "time"), query.get("order", ""),
                 query.get("tag", ""), query.get("q", "")))
+        if path == "/api/library/duplicates":
+            return self._json(app.library_duplicates())
         if path == "/api/tags":
             return self._json(app.library_tags(
                 query.get("q", ""), query.get("limit", 12)))
@@ -403,6 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.rename_library(body.get("rel", ""), body.get("name", "")))
         if path == "/api/library/delete":
             return self._json(app.delete_library(body.get("rels") or []))
+        if path == "/api/library/delete-duplicates":
+            return self._json(app.delete_library_duplicates(body.get("ids") or []))
         if path == "/api/library/mkdir":
             return self._json(app.mkdir_library(body.get("parent", ""), body.get("name", "")))
         if path == "/api/library/reveal":

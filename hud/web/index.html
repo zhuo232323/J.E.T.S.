@@ -117,7 +117,14 @@
         <button class="btn ghost" id="btnLibMkdir">新建文件夹</button>
         <button class="btn ghost" id="btnLibRename" disabled>重命名</button>
         <button class="btn ghost" id="btnLibRepair" disabled title="只下载本地缺的页面，已存在的跳过">修复缺失页</button>
-        <button class="btn danger ghost" id="btnLibDelete" disabled>删除</button>
+        <div class="split" id="libDeleteSplit">
+          <button class="btn danger ghost" id="btnLibDelete" disabled>删除</button>
+          <button class="btn danger ghost split-caret" id="btnLibDeleteMore" title="更多删除选项" aria-haspopup="menu" aria-expanded="false">▾</button>
+          <div class="menu" id="libDeleteMenu" hidden>
+            <button class="menu-item" id="libMenuDeleteSelected" disabled>删除选中（0 个）</button>
+            <button class="menu-item danger" id="libMenuDedupe" title="同一车牌号有多个目录时，保留最完整的一份，其余移入回收站">删除重复车牌号本子…</button>
+          </div>
+        </div>
       </div>
       <div class="lib-filters">
         <input id="libQuery" type="text" placeholder="筛选：标题 / 车号 / 作者 / TAG" autocomplete="off" spellcheck="false">

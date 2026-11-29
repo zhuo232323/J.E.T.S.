@@ -165,6 +165,48 @@ def build_items(raw_items, albums=None):
     return items
 
 
+def human_size(size):
+    """字节数 -> 列表里同款的可读大小（`18.4 MB`）。"""
+    return _fmt_size(size)
+
+
+def _duplicate_rank(item):
+    """同一车号保留哪一份：页数齐全 > 图片多 > 占用大 > 时间新。
+
+    都是纯比较键，返回元组方便排序；`expect` 未知（0）时不参与完整性判断。
+    """
+    expect = _int(item.get("expect"))
+    count = _int(item.get("count"))
+    complete = 1 if expect and count >= expect else 0
+    return (complete, count, _int(item.get("size")), float(item.get("ts") or 0))
+
+
+def duplicate_groups(items):
+    """把同一车号出现多个目录的归成一组：`keep` 是最该留下的那份。
+
+    items 来自 build_items()；没有车号的目录不参与（无法判断是不是重复）。
+    返回按「可清理数量多 → 车号」排序的分组列表。
+    """
+    buckets = {}
+    for item in items:
+        album_id = str(item.get("id") or "").strip()
+        if not album_id:
+            continue
+        buckets.setdefault(album_id, []).append(item)
+    groups = []
+    for album_id, rows in buckets.items():
+        if len(rows) < 2:
+            continue
+        ordered = sorted(
+            rows,
+            key=lambda row: (_duplicate_rank(row), str(row.get("rel") or "")),
+            reverse=True,
+        )
+        groups.append({"id": album_id, "keep": ordered[0], "others": ordered[1:]})
+    groups.sort(key=lambda row: (-len(row["others"]), row["id"]))
+    return groups
+
+
 def _search_haystack(item):
     parts = [
         item.get("rel", ""), item.get("title", ""), item.get("album_title", ""),
