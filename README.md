@@ -1,3 +1,9 @@
+> **本项目是 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python) 的衍生版本**，遵循 MIT 许可，原作者版权归 hect0x7 所有。
+>
+> 在原项目基础上新增了本地 HUD 控制台（下载队列 / VPN 内核与订阅 / 定时节奏 / 搜索与库标注），详见 [CREDITS.md](./CREDITS.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
+>
+> 本项目**不跟随上游更新，也不向原仓库提交改动**；上游相关的工作流、贡献指南与发布流程已在本仓库移除。
+
 <!-- 顶部标题 & 统计徽章 -->
 <div align="center">
   <h1 style="margin-top: 0" align="center">Python API for JMComic</h1>
