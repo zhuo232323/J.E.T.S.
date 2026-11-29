@@ -2,6 +2,7 @@
 """JMComic HUD 后端核心：搜索、下载任务、本地库、代理、设置、导出。"""
 import base64
 import ctypes
+import hashlib
 import json
 import logging
 import os
@@ -115,6 +116,36 @@ IMPORT_SETTINGS_PATH = STATE_DIR / "import.json"
 NAMING_SETTINGS_PATH = STATE_DIR / "naming.json"
 MEMORY_DIR = ROOT / "memory"
 MEMORY_SETTINGS_PATH = STATE_DIR / "memory.json"
+
+# ------------------------------------------------- 版本与界面指纹
+
+# 界面静态文件：内容一变（多半是 HUD 更新了），已打开的窗口就自动重载，
+# 免得像以前那样一直跑着启动时加载的旧页面，还以为新功能没生效。
+WEB_FILES = ("index.html", "app.js", "style.css")
+
+
+def web_build():
+    """hud/web 下界面文件的内容指纹，前端据此判断自己是不是旧页面。"""
+    digest = hashlib.sha1()
+    for name in WEB_FILES:
+        digest.update(name.encode("utf-8"))
+        try:
+            digest.update((WEB_DIR / name).read_bytes())
+        except OSError:
+            digest.update(b":missing")
+    return digest.hexdigest()[:16]
+
+
+def version_on_disk(path=None):
+    """磁盘上 hud/__init__.py 的版本号；与运行中的 VERSION 不一致说明更新了但还没重启。"""
+    target = Path(path) if path else Path(__file__).resolve().parent / "__init__.py"
+    try:
+        text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    match = re.search(r"__version__\s*=\s*[\"']([^\"']+)[\"']", text)
+    return match.group(1) if match else None
+
 
 # 导入分析只查元数据，可以并行；并发和重试都比下载任务更保守。
 IMPORT_META_WORKERS = 4
@@ -1105,6 +1136,10 @@ class HudApp:
         task = self.task.snapshot() if self.task else None
         return {
             "version": VERSION,
+            # 磁盘上的版本：比运行中的新就说明更新过还没重启，前端会提示。
+            "version_disk": version_on_disk(),
+            # 界面文件指纹：变了就让已经开着的窗口自动重载。
+            "web_build": web_build(),
             "jmcomic": getattr(jmcomic, "__version__", "?"),
             "source": os.path.dirname(jmcomic.__file__),
             "frozen": FROZEN,

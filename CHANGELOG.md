@@ -6,6 +6,37 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.8] - 2026-11-29
+
+### Summary
+
+修「界面看起来是旧的、新功能像没生效」：HUD 窗口不会跟着 `hud\web` 里的界面文件更新，
+一直跑着启动那一刻加载的页面。现在 `/api/status` 带上界面文件指纹（`web_build`），
+页面自己对比，发现不一致就自动重新加载；窗口在后台时等回到前台再重载，不打断操作。
+另外 `/api/status` 还带上磁盘上的版本号（`version_disk`），比运行版本新时在「运行信息」
+里提示「重启 HUD 生效」，设置页也多了「重新加载界面」按钮。
+
+### Fixed
+
+- `hud/core.py`：新增 `web_build()`（`hud/web` 下 `index.html` / `app.js` / `style.css`
+  的内容 sha1 指纹）与 `version_on_disk()`（读磁盘上 `hud/__init__.py` 的版本号），
+  两者随 `/api/status` 一起返回。
+- `hud/web/app.js`：`renderStatus()` 比对指纹，和 `localStorage['jmhud.webBuild']` 不一致时
+  自动重载页面（`reloadUi()`，重载前提示一次）；页面处于后台时先记成待重载，回到前台再执行。
+- `hud/web/app.js`：运行信息里磁盘版本与运行版本不一致时，紧跟「HUD 版本」显示
+  「磁盘版本 x（重启 HUD 生效）」。
+- `hud/web/index.html`：设置页「运行信息」新增「重新加载界面」按钮；本地库显示开关的
+  提示文案补上「详情」按钮（列表排列时固定在行右侧）。
+
+### Tests
+
+- 新增 `tests/manual/test_web_build.py`（12 个用例）：指纹对三个静态文件的内容变化敏感、
+  内容不变时稳定、与文件无关的文件不影响、文件缺失不抛错；磁盘版本号解析（单双引号、
+  缺失文件、没有版本号）与默认指向当前包；`status()` 里确实带上了这两个字段。
+- 新增 `tests/manual/test_web_build_ui.js`：第一次只记录指纹不重载、指纹相同不重载、
+  指纹变化重载一次并提示、后台窗口延迟到回到前台重载、版本一致时不出现「磁盘版本」行、
+  磁盘版本更高时提示重启且不重载。
+
 ## [2.0.7] - 2026-11-29
 
 ### Summary

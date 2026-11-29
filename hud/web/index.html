@@ -499,7 +499,7 @@
       <div class="card">
         <div class="section-title">本地库显示</div>
         <label class="checkline"><input id="setLibraryCover" type="checkbox" checked> 展示封面图（关闭后像搜索结果一样按行排列）</label>
-        <div class="hint">只影响「库」标签页的排列方式，立即生效并保存在本机浏览器；封面图从本地缩略图读取，不额外联网。关闭后仍可阅读、打开、导出和勾选批量操作。</div>
+        <div class="hint">只影响「库」标签页的排列方式，立即生效并保存在本机浏览器；封面图从本地缩略图读取，不额外联网。两种排列都保留阅读、详情、打开、导出和勾选批量操作，行排列时这些按钮固定在行的右侧。</div>
       </div>
       <div class="card">
         <div class="section-title">内核库（jmcomic）</div>
@@ -513,6 +513,10 @@
       <div class="card">
         <div class="section-title">运行信息</div>
         <div class="kv" id="aboutKv"></div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn ghost" id="btnReloadUi">重新加载界面</button>
+        </div>
+        <div class="hint">界面文件（hud\web）更新后，开着的窗口会自动重新加载；如果界面看起来还是旧的，点一下「重新加载界面」。后端 Python 代码的更新仍需要重启 HUD，重启前「磁盘版本」会显示成比运行版本更高的版本号。</div>
       </div>
       <div class="card">
         <div class="section-title">调试日志</div>

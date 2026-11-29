@@ -12,6 +12,8 @@ const MAX_SUBMIT_IDS = 200;
 const state = {
   status: null,
   lastSeq: 0,
+  /* 界面文件更新了但窗口正被切到后台时，等它回到前台再重载（见 noteWebBuild）。 */
+  webBuildPending: false,
   lastSearch: null,
   detailId: null,
   detailData: null,
@@ -257,6 +259,7 @@ async function windowAction(action) {
 function renderStatus(status) {
   state.status = status;
   $('#brandVersion').textContent = 'v' + (status.version || '');
+  noteWebBuild(status.web_build);
   const net = status.net_mode || {};
   const hasProxy = status.effective_proxies && Object.keys(status.effective_proxies).length;
   const kind = net.mode || (hasProxy ? 'proxy' : 'direct');
@@ -276,6 +279,11 @@ function renderStatus(status) {
     ['日志级别', status.log_level],
     ['本次日志', status.log_file],
   ];
+  // 磁盘上的代码比正在运行的更新：说明更新过但还没重启 HUD，先提示出来，
+  // 免得改了后端却以为没生效。
+  if (status.version_disk && status.version_disk !== status.version) {
+    about.splice(1, 0, ['磁盘版本', status.version_disk + '（重启 HUD 生效）']);
+  }
   $('#aboutKv').innerHTML = about.map(([key, value]) =>
     '<div><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>').join('');
 
@@ -288,6 +296,40 @@ async function refreshStatus() {
     renderStatus(status);
   } catch (e) { /* 服务可能正在重启 */ }
 }
+
+/* 界面文件更新后自动重载：改过 hud\web 里的文件后，已经开着的窗口会一直跑着
+   启动时加载的旧页面，看起来就像「功能没生效」。页面自己对比静态文件指纹，
+   发现和服务端不一致就重载（窗口在后台时等它回到前台再说，避免打断操作）。 */
+const WEB_BUILD_KEY = 'jmhud.webBuild';
+
+function reloadUi(message) {
+  if (message) toast(message, 'ok');
+  setTimeout(() => { window.location.reload(); }, 300);
+}
+
+function noteWebBuild(build) {
+  if (!build) return;
+  let known = '';
+  try { known = localStorage.getItem(WEB_BUILD_KEY) || ''; } catch (e) { known = ''; }
+  if (!known) {
+    // 第一次打开只记下来，别一进来就刷新。
+    try { localStorage.setItem(WEB_BUILD_KEY, build); } catch (e) { /* 存不了就算了 */ }
+    return;
+  }
+  if (known === build) return;
+  try { localStorage.setItem(WEB_BUILD_KEY, build); } catch (e) { /* 同上 */ }
+  if (document.visibilityState === 'hidden') {
+    state.webBuildPending = true;
+    return;
+  }
+  reloadUi('界面文件已更新，正在重新加载…');
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!state.webBuildPending || document.visibilityState === 'hidden') return;
+  state.webBuildPending = false;
+  reloadUi('界面文件已更新，正在重新加载…');
+});
 
 /* ------------------------------------------------------ 内核库（jmcomic） */
 
@@ -4384,6 +4426,8 @@ function bindUI() {
   $('#btnOpenLogDir').addEventListener('click', () =>
     api('/api/logs/open', {}).catch((e) => toast(e.message, 'err')));
   $('#btnDiagnostics').addEventListener('click', showDiagnostics);
+  const btnReloadUi = $('#btnReloadUi');
+  if (btnReloadUi) btnReloadUi.addEventListener('click', () => reloadUi('正在重新加载界面…'));
   $('#btnCoreCheck').addEventListener('click', () => refreshCore(true));
   $('#btnCoreApply').addEventListener('click', applyCoreUpdate);
 
