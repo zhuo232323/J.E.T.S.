@@ -14,6 +14,7 @@ const state = {
   lastSeq: 0,
   lastSearch: null,
   detailId: null,
+  detailData: null,
   library: [],
   libraryBase: '',
   libraryStats: null,
@@ -499,7 +500,7 @@ function renderOnline() {
       '<div class="body">' +
         '<div class="title">' + esc(item.title) + '</div>' +
         '<div class="sub"><span class="aid">JM' + esc(item.id) + '</span>' +
-          (inLib ? '<span class="badge inlib" title="本地库已有：' + esc(item.library_rel || '') + '">已入库</span>' : '') +
+          (inLib ? '<span class="badge inlib" title="本地库已有' + (item.library_rel ? '：' + esc(item.library_rel) : '') + '">已入库</span>' : '') +
           esc(sub.join('　')) + '</div>' +
       '</div>' +
       '<div class="ops">' +
@@ -520,6 +521,65 @@ function renderOnline() {
       '<span class="meta" style="margin:0">' + page + ' / ' + pages + '</span>' +
       '<button class="btn ghost" data-page="' + (page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>下一页</button>'
     : '';
+}
+
+/* 搜索结果卡片的「已入库」状态就地更新：只改这一张卡片，不整页重绘，
+   免得下载完成/库变化时把滚动位置和已经加载的封面都重置掉。 */
+function updateResultCard(card, inLib, rel) {
+  card.classList.toggle('inlib', !!inLib);
+  const sub = card.querySelector('.sub');
+  if (sub) {
+    let badge = sub.querySelector('.badge.inlib');
+    if (inLib && !badge) {
+      badge = document.createElement('span');
+      badge.className = 'badge inlib';
+      badge.textContent = '已入库';
+      const anchor = sub.children && sub.children.length > 1 ? sub.children[1] : null;
+      sub.insertBefore(badge, anchor);
+    } else if (!inLib && badge && badge.parentNode) {
+      badge.parentNode.removeChild(badge);
+      badge = null;
+    }
+    if (badge) badge.title = '本地库已有' + (rel ? '：' + rel : '');
+  }
+  const btn = card.querySelector('[data-act="download"]');
+  if (btn) {
+    btn.textContent = inLib ? '重新下载' : '下载';
+    if (inLib) btn.title = '本地库已有这本，重新下载会补齐缺页并覆盖同名文件';
+    else btn.removeAttribute('title');
+  }
+}
+
+/* 后端推来最新本地库车号集合后，就地刷新当前搜索结果的「已入库」标记。
+   下载/导入/改名/删除完成后后端都会推一次，这里不用重新联网搜索。 */
+function applyLibraryIds(ids) {
+  const search = state.lastSearch;
+  if (!search || search.mode !== 'online' || !search.data || !search.data.items) return false;
+  const known = new Set((ids || []).map(String));
+  let changed = false;
+  search.data.items.forEach((item) => {
+    const hit = known.has(String(item.id));
+    if (!!item.in_library === hit) return;
+    item.in_library = hit;
+    if (!hit) item.library_rel = '';
+    changed = true;
+  });
+  if (!changed) return false;
+  const byId = new Map(search.data.items.map((item) => [String(item.id), item]));
+  $$('#searchResults .result').forEach((card) => {
+    const item = byId.get(String(card.dataset.id));
+    if (item) updateResultCard(card, !!item.in_library, item.library_rel || '');
+  });
+  const detail = state.detailData;
+  if (detail && String(detail.id) === String(state.detailId)) {
+    const hit = known.has(String(detail.id));
+    if (!!detail.in_library !== hit) {
+      detail.in_library = hit;
+      if (!hit) detail.library_rel = '';
+      renderAlbumDetail(detail);
+    }
+  }
+  return true;
 }
 
 function loadCover(img) {
@@ -641,6 +701,7 @@ function closeModal() {
   $('#modal').classList.add('hidden');
   $('#modalContent').innerHTML = '';
   state.detailId = null;
+  state.detailData = null;
 }
 
 function albumModalHtml(album) {
@@ -671,6 +732,7 @@ function albumModalHtml(album) {
 
 function renderAlbumDetail(album) {
   state.detailId = String(album.id || '');
+  state.detailData = album;
   openModal(albumModalHtml(album));
 }
 
@@ -3726,6 +3788,9 @@ function handleEvent(event) {
       break;
     case 'account':
       renderAccount(event.account);
+      break;
+    case 'library_changed':
+      applyLibraryIds(event.ids);
       break;
     case 'memory_refresh': {
       if (event.type === 'album' && state.detailId === String(event.id)) {

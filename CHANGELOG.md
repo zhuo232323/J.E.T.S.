@@ -6,6 +6,37 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.7] - 2026-11-29
+
+### Summary
+
+修搜索页「已入库」标记偶尔丢失：记忆缓存命中后的后台校验刷新，或者刚下载完/导入/改名之后，
+结果列表里的绿色边框、徽章和「重新下载」会变回普通样式。现在后台刷新推给前端的数据本身带标注，
+库目录一变后端还会推 `library_changed` 事件，前端只就地改受影响的那几张卡片，不整页重绘
+（滚动位置和已经加载的封面都保留）。
+
+### Fixed
+
+- `hud/core.py`：`_search_refresh_bg()` / `_album_refresh_bg()` 推给前端的 `memory_refresh`
+  事件改为标注后的数据（记忆里仍存原始条目，只影响界面）。以前搜索记忆缓存 15 分钟后一刷新，
+  整页「已入库」标记就全没了；详情弹窗也会从「重新下载」变回「下载」。
+- `hud/core.py`：新增 `_publish_library_change(reason)`：作废 60 秒的车号缓存，并把最新车号集合
+  以 `library_changed` 事件推给前端。`conclude_task`（下载结束）、`rename_library`、`delete_library`、
+  `append_library_ids`（补车号）、导入结束都会调用。库路径不可用时只清缓存、不推事件，避免误清空界面。
+- `hud/web/app.js`：新增 `updateResultCard()` / `applyLibraryIds()`，收到 `library_changed` 时
+  只改对应卡片的 `inlib` 类、徽章和按钮文案（打开着的详情弹窗也同步），不再整页 `renderOnline()`。
+- `hud/web/app.js`：徽章 `title` 在拿不到目录名（`library_rel` 为空）时不再出现「本地库已有：」这种空冒号。
+
+### Tests
+
+- 新增 `tests/manual/test_search_inlib_refresh.py`（7 个用例）：搜索/详情后台刷新推送的数据带
+  `in_library` 而记忆里仍存原始数据；`_publish_library_change` 清缓存、推最新车号、库路径不可用不推、
+  空库推空列表。
+- 新增 `tests/manual/test_search_inlib_refresh_ui.js`：`library_changed` 后卡片加/去徽章与 `inlib` 类、
+  按钮文案切换、详情弹窗同步、重复推送不产生变化、缺 `.sub`/按钮的卡片不抛错。
+- `tests/manual/test_naming.py` 的 `FakeApp` 补上 `events` 与 `_library_ids_cache`（`append_library_ids`
+  现在会广播库变化）。
+
 ## [2.0.6] - 2026-11-29
 
 ### Summary

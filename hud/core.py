@@ -1145,8 +1145,10 @@ class HudApp:
             if self.memory is not None:
                 self.memory.put_search(key, data)
                 self.memory.remember_search(data.get("items") or [])
+            # 推给前端的必须是标注过「已入库」的副本：记忆里仍存原始条目，
+            # 但前端会用它整页重绘，漏标注会让整页的「已入库」标记全部消失。
             self.events.push("memory_refresh", type="search", key=key,
-                             ok=True, data=data)
+                             ok=True, data=self._annotate_library(data))
             LOG.info("搜索记忆后台刷新完成 key=%s 共 %s 条", key,
                      len(data.get("items") or []))
         except Exception as exc:  # noqa: BLE001
@@ -1304,8 +1306,9 @@ class HudApp:
             data = self._album_fetch(album_id)
             if self.memory is not None:
                 self.memory.put_album(data)
+            # 同搜索：前端拿它重绘详情弹窗，未标注会让「重新下载」变回「下载」。
             self.events.push("memory_refresh", type="album", id=album_id,
-                             ok=True, data=data)
+                             ok=True, data=self._annotate_library_album(data))
             LOG.info("本子详情记忆后台刷新完成 id=%s title=%r", album_id, data.get("title"))
         except Exception as exc:  # noqa: BLE001
             if self._album_gone(exc):
@@ -1357,6 +1360,32 @@ class HudApp:
         data["in_library"] = bool(rel)
         data["library_rel"] = rel or ""
         return data
+
+    def _publish_library_change(self, reason=""):
+        """本地库目录变了：作废车号缓存，并把最新车号集合推给前端。
+
+        前端据此就地刷新搜索结果的「已入库」标记（下载完成后不用重新搜索），
+        也顺手解决 rename/delete/导入之后 60 秒缓存仍然陈旧的问题。
+        库路径不可用时只清缓存、不推事件，免得把界面上的标记误清空。
+        """
+        self._library_ids_cache = None
+        try:
+            base = Path(self.base_dir)
+            available = base.is_dir()
+        except Exception:  # noqa: BLE001 - 还没加载 option.yml 时不要拖垮主流程
+            available = False
+            base = getattr(self, "base_dir", None)
+        if not available:
+            LOG.debug("本地库路径不可用，跳过「已入库」标记广播: %s", base)
+            return False
+        try:
+            ids = sorted(self._library_album_ids(force=True))
+        except Exception:  # noqa: BLE001 - 扫描失败不影响主流程
+            LOG.exception("重新扫描本地库车号失败: %s", base)
+            return False
+        LOG.info("本地库车号更新（%s）: %s 个", reason or "-", len(ids))
+        self.events.push("library_changed", ids=ids)
+        return True
 
     def _schedule_memory_refresh(self, kind, key, func, *args):
         """同一类同一 key 只跑一个后台刷新线程，避免重复请求。"""
@@ -1539,6 +1568,7 @@ class HudApp:
         os.rename(str(source), str(target))
         new_rel = self._rel(target)
         LOG.info("重命名: %s -> %s", rel, new_rel)
+        self._publish_library_change("重命名目录")
         return {"ok": True, "rel": new_rel, "name": name}
 
     def delete_library(self, rels):
@@ -1563,6 +1593,7 @@ class HudApp:
                 raise OSError("移入回收站失败：%s" % rel)
             deleted.append(rel)
         LOG.info("移入回收站: %s", ", ".join(deleted))
+        self._publish_library_change("删除目录")
         return {"ok": True, "deleted": deleted}
 
     def mkdir_library(self, parent_rel, name):
@@ -1709,6 +1740,8 @@ class HudApp:
             renamed.append({"from": name, "to": new_name, "id": album_id})
         LOG.info("库补车号: 改名=%d 跳过=%d 未识别=%d",
                  len(renamed), len(skipped), len(unresolved))
+        if renamed:
+            self._publish_library_change("补车号")
         return {
             "base_dir": str(base),
             "renamed": renamed,
@@ -2341,6 +2374,7 @@ class HudApp:
         LOG.info("导入任务 %s 结束: state=%s files=%d/%d errors=%d",
                  task["id"], task["state"], task["done_files"], task["total_files"], len(task["errors"]))
         self.events.push("import_done", task=self._import_snapshot(task))
+        self._publish_library_change("导入结束")
         reset_request_id(token)
 
     @staticmethod
@@ -2654,8 +2688,8 @@ class HudApp:
             LOG.warning("下载任务 %s 错误信息: %s", task.id, task.error)
         task.write_log("info", "任务结束：%s（完成 %d/%d）" % (state, task.done, task.total))
         task.close()
-        # 下载完可能多出目录，搜索结果里的「已入库」标记下次请求就重新扫描
-        self._library_ids_cache = None
+        # 下载完可能多出目录：清缓存并把最新车号推给前端，搜索结果的「已入库」立刻更新
+        self._publish_library_change("下载结束")
         self.events.push("task", task=task.snapshot())
         self.events.push("log", level="info", source="hud",
                          text="下载%s：%s" % (state, " ".join(task.ids)))
