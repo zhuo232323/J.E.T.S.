@@ -298,6 +298,16 @@ select option { background: #171a26; color: var(--text); }
   transition: background 0.14s, border-color 0.14s;
 }
 .result:hover { background: rgba(255, 255, 255, 0.055); border-color: var(--line); }
+/* 已入库：整条结果用绿色边框 + 左侧高亮条，和未入库的灰底一眼区分。 */
+.result.inlib {
+  border-color: rgba(70, 220, 140, 0.46);
+  background: rgba(70, 220, 140, 0.055);
+  box-shadow: inset 3px 0 0 rgba(70, 220, 140, 0.55);
+}
+.result.inlib:hover {
+  border-color: rgba(70, 220, 140, 0.66);
+  background: rgba(70, 220, 140, 0.09);
+}
 .result .pick {
   display: flex;
   align-items: center;

@@ -6,6 +6,25 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.5] - 2026-11-29
+
+### Summary
+
+搜索结果里已入库的本子终于能一眼认出来了：整条卡片换成绿色边框 + 左侧高亮条，
+「已入库」三个字仍在车号后面，按钮依旧是「重新下载」。
+
+### Changed
+
+- `renderOnline()` 给已入库的结果卡片加 `inlib` 类（`<div class="result inlib">`），未入库的不受影响。
+- `style.css` 新增 `.result.inlib`：绿色边框、淡绿底、`box-shadow: inset 3px 0 0` 左侧高亮条；
+  hover 时边框与底色再亮一档，避免和 `.result:hover` 的灰色态打架。
+
+### Tests
+
+- 新增 `tests/manual/test_search_inlib_ui.js`：已入库卡片带 `inlib` 类与「已入库」徽章、按钮为「重新下载」；
+  未入库卡片无该类、按钮为「下载」；`.result.inlib` 规则含绿色边框与左侧高亮条。
+- `run_all.py` 45 个文件全通过；11 个前端 UI 测试全通过；`node --check` 与 `check_html.py` 无错误。
+
 ## [2.0.4] - 2026-11-29
 
 ### Summary

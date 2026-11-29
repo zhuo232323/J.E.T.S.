@@ -488,7 +488,7 @@ function renderOnline() {
     if (item.tags && item.tags.length) sub.push(item.tags.slice(0, 4).join(' / '));
     const picked = state.picked.has(String(item.id));
     const inLib = !!item.in_library;
-    return '<div class="result" data-id="' + esc(item.id) + '">' +
+    return '<div class="result' + (inLib ? ' inlib' : '') + '" data-id="' + esc(item.id) + '">' +
       '<label class="pick" title="选中后可批量下载"><input type="checkbox" data-pick="' + esc(item.id) + '"' + (picked ? ' checked' : '') + '></label>' +
       (coverEnabled ? '<div class="cover"><img data-src="/api/cover?id=' + enc(item.id) + '" alt="" loading="lazy" decoding="async"></div>' : '') +
       '<div class="idx">' + item.index + '</div>' +
