@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JM HUD</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="titlebar" id="titlebar">
+    <div class="brand">
+      <span class="logo">JM</span>
+      <span class="brand-text">HUD<small id="brandVersion"></small></span>
+    </div>
+    <button class="pill" id="statusPill" title="网络状态">连接中…</button>
+    <div class="spacer"></div>
+    <button class="winbtn" data-win="compact" title="精简模式">
+      <svg viewBox="0 0 16 16"><rect x="2" y="9" width="12" height="5" rx="1.4"/><rect x="5" y="3" width="9" height="3" rx="1"/></svg>
+    </button>
+    <button class="winbtn" data-win="top" id="btnTop" title="切换置顶">
+      <svg viewBox="0 0 16 16"><path d="M9.6 1.6l4.8 4.8-1.7.5-2.4 4.1-1.6.4-2.3-2.3-2.4 4.9-.8-.8 4.9-2.4-2.3-2.3.4-1.6 4.1-2.4z"/></svg>
+    </button>
+    <button class="winbtn" data-win="min" title="最小化">
+      <svg viewBox="0 0 16 16"><rect x="3" y="7.2" width="10" height="1.6" rx=".8"/></svg>
+    </button>
+    <button class="winbtn danger" data-win="close" title="关闭">
+      <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="search">搜索</button>
+    <button class="tab" data-tab="library">库</button>
+    <button class="tab" data-tab="download">下载</button>
+    <button class="tab" data-tab="schedule">定时</button>
+    <button class="tab" data-tab="vpn">VPN</button>
+    <button class="tab" data-tab="proxy">代理</button>
+    <button class="tab" data-tab="settings">设置</button>
+  </nav>
+
+  <main class="main">
+    <!-- 搜索 -->
+    <section class="panel active" id="tab-search">
+      <div class="searchbar">
+        <input id="q" type="text" placeholder="关键词 / 车号 / 作者 / TAG…（Ctrl+K）" autocomplete="off" spellcheck="false">
+        <select id="searchType" title="搜索维度">
+          <option value="site">站内</option>
+          <option value="author">作者</option>
+          <option value="tag">标签</option>
+          <option value="actor">角色</option>
+          <option value="work">作品</option>
+        </select>
+        <select id="order" title="排序">
+          <option value="mr">最新</option>
+          <option value="mv">观看</option>
+          <option value="mp">图片数</option>
+          <option value="tf">点赞</option>
+        </select>
+        <button class="btn primary" id="btnSearch">搜索</button>
+        <button class="btn ghost" id="btnSearchForce" title="跳过记忆缓存，强制联网刷新当前页">强制联网</button>
+        <button class="btn ghost" id="btnLocal" title="搜索已下载目录（支持 TAG / 车号 / 作者）">本地</button>
+      </div>
+      <div class="chips" id="chips">
+        <button class="chip" data-rank="m">月榜</button>
+        <button class="chip" data-rank="w">周榜</button>
+        <button class="chip" data-rank="t">日榜</button>
+        <button class="chip" data-rank="latest">最新</button>
+        <span class="chip-sep"></span>
+        <button class="chip ghost" id="chipLibrary">本地库</button>
+      </div>
+      <div class="chips tag-chips" id="tagChips"></div>
+      <datalist id="tagOptions"></datalist>
+      <div class="meta" id="searchMeta">输入关键词开始，也可以点上面的榜单。</div>
+      <div class="lib-toolbar" id="searchPickbar" hidden>
+        <label class="check-all"><input type="checkbox" id="searchSelectAll"> 全选本页</label>
+        <span class="meta" id="searchPicked">已选 0</span>
+        <div class="spacer"></div>
+        <button class="btn ghost" id="btnSearchClear" disabled>清空</button>
+        <button class="btn primary" id="btnDownloadPicked" disabled>下载选中</button>
+      </div>
+      <div class="list" id="searchResults"></div>
+      <div class="pager" id="pager"></div>
+    </section>
+
+    <!-- 本地库 -->
+    <section class="panel" id="tab-library">
+      <div class="card gate-card" id="libraryGate" hidden>
+        <div class="section-title">免责声明与年龄确认</div>
+        <div class="gate-text">
+          <p>本工具只用于个人下载备份与离线阅读，不提供、不传播任何内容；请遵守当地法律法规及网站条款。</p>
+          <p>库中可能包含成人内容。请确认你已年满 18 周岁，并自愿继续查看。</p>
+        </div>
+        <label class="checkline"><input id="libraryAdultAgree" type="checkbox">
+          我已年满 18 周岁，并已阅读、同意上述免责声明</label>
+        <div class="row-actions gate-actions">
+          <button class="btn primary" id="btnLibraryEnter" disabled>请等待 5 秒…</button>
+          <span class="meta" id="libraryGateMeta"></span>
+        </div>
+      </div>
+      <div id="libraryContent" hidden>
+      <div class="row-head">
+        <div>
+          <div class="section-title">已下载</div>
+          <div class="meta" id="libraryMeta">…</div>
+        </div>
+        <div class="row-actions">
+          <button class="btn ghost" id="btnLibRefresh">刷新</button>
+          <button class="btn ghost" id="btnOpenDownloads">打开目录</button>
+        </div>
+      </div>
+      <div class="lib-toolbar">
+        <label class="check-all"><input type="checkbox" id="libSelectAll"> 全选</label>
+        <span class="meta" id="libSelected">已选 0</span>
+        <div class="spacer"></div>
+        <button class="btn ghost" id="btnLibImport">导入文件夹</button>
+        <button class="btn ghost" id="btnLibAppendIds">补车号</button>
+        <button class="btn ghost" id="btnLibMkdir">新建文件夹</button>
+        <button class="btn ghost" id="btnLibRename" disabled>重命名</button>
+        <button class="btn ghost" id="btnLibRepair" disabled title="只下载本地缺的页面，已存在的跳过">修复缺失页</button>
+        <button class="btn danger ghost" id="btnLibDelete" disabled>删除</button>
+      </div>
+      <div class="lib-filters">
+        <input id="libQuery" type="text" placeholder="筛选：标题 / 车号 / 作者 / TAG" autocomplete="off" spellcheck="false">
+        <select id="libSort" title="排序方式">
+          <option value="time">按时间</option>
+          <option value="id">按车牌号</option>
+          <option value="title">按标题</option>
+          <option value="size">按大小</option>
+          <option value="count">按图片数</option>
+        </select>
+        <button class="btn ghost" id="libOrder" title="切换升序 / 降序">降序</button>
+        <button class="btn ghost" id="btnLibTags" title="展开 TAG 分类面板">TAG 分类</button>
+        <button class="btn ghost" id="btnLibEnrich" title="联网补全缺少 TAG 的车号（每天少量）">补 TAG</button>
+        <div class="spacer"></div>
+        <span class="meta" id="libFilterMeta"></span>
+      </div>
+      <div class="tag-panel" id="libTagPanel" hidden>
+        <div class="tag-panel-head">
+          <span id="libTagActive">全部 TAG</span>
+          <div class="spacer"></div>
+          <button class="btn ghost" id="libTagClear" hidden>清除筛选</button>
+        </div>
+        <div class="tag-groups" id="libTagGroups"></div>
+      </div>
+      <div class="grid" id="libraryGrid"></div>
+      </div>
+    </section>
+
+    <!-- 下载 -->
+    <section class="panel" id="tab-download">
+      <div class="card">
+        <div class="section-title">新建下载</div>
+        <div class="downloadbar">
+          <input id="downloadIds" type="text" placeholder="车号，多个用空格分隔；小号段 350234-350238；章节用 p 前缀，如 123 p456" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnDownload">加入队列</button>
+          <button class="btn danger ghost" id="btnCancel" disabled>取消当前</button>
+        </div>
+        <div class="downloadbar">
+          <button class="btn ghost" id="btnRepairScan" title="按车号并查详情页，比对本地图片数，把页数不够的本子排队修复；请求量约等于库里本子数，可随时停止">一键修复缺页</button>
+          <button class="btn danger ghost" id="btnRepairScanStop" hidden>停止比对</button>
+          <span class="meta" id="repairScanMeta">按车号并查详情，把页数不够的本子排进修复队列</span>
+        </div>
+        <div class="hint">一次只跑一个任务、按加入顺序执行；单次最多 200 个，超过会自动平均拆成多个任务（每个任务最多 5 个）。手动下载沿用 option.yml 的线程设置，定时任务按「定时任务」里的节奏档位跑（默认图 2 / 章节 1，走代理自动降档）。</div>
+      </div>
+      <div class="card task-card" id="taskCard">
+        <div class="task-head">
+          <div>
+            <div class="section-title" id="taskIds">暂无任务</div>
+            <div class="meta" id="taskMeta">下载任务会在这里显示进度。</div>
+          </div>
+          <div class="task-actions">
+            <button class="btn ghost" id="btnOpenDownloads2">打开文件夹</button>
+          </div>
+        </div>
+        <div class="progress"><div class="bar" id="taskBar"></div></div>
+        <div class="task-foot">
+          <span id="taskCount">0 / 0</span>
+          <span id="taskElapsed"></span>
+        </div>
+      </div>
+      <div class="card queue-card" id="queueCard">
+        <div class="task-head">
+          <div>
+            <div class="section-title">下载队列</div>
+            <div class="meta" id="queueMeta">暂无排队任务。一次只跑一个任务，按加入顺序执行。</div>
+          </div>
+          <div class="task-actions">
+            <button class="btn ghost" id="btnClearQueue">清空队列</button>
+          </div>
+        </div>
+        <div class="queue-list" id="queueList"></div>
+      </div>
+    </section>
+
+    <!-- 定时任务 -->
+    <section class="panel" id="tab-schedule">
+      <div class="card">
+        <div class="row-head">
+          <div>
+            <div class="section-title">安全定时任务</div>
+            <div class="meta" id="scheduleMeta">加载中…</div>
+          </div>
+          <div class="row-actions">
+            <button class="btn ghost" id="btnScheduleCooldown" hidden>清除冷却</button>
+            <button class="btn ghost" id="btnSchedulePause">暂停调度</button>
+            <button class="btn ghost" id="btnScheduleRefresh">刷新</button>
+            <button class="btn primary" id="btnScheduleNew">新建任务</button>
+          </div>
+        </div>
+        <div class="hint" id="schedulePolicy"></div>
+        <div class="sched-tier">
+          <div class="sched-tier-head">
+            <span class="sched-tier-title">下载节奏</span>
+            <span class="hint" id="schedTierNote"></span>
+          </div>
+          <div class="tier-picker" id="schedTierPicker"></div>
+          <div class="tier-active" id="schedTierActive"></div>
+          <div class="tier-flow">
+            <span class="meta">每日流量预算</span>
+            <input class="input tiny" id="schedFlowBudget" type="number" min="0" max="2048" step="1">
+            <span class="meta">GB（0 = 不限）</span>
+            <button class="btn ghost" id="btnSchedFlowSave">保存</button>
+            <span class="meta" id="schedFlowMeta"></span>
+            <div class="flow-bar"><i id="schedFlowBar"></i></div>
+          </div>
+          <div class="hint warn" id="schedTierWarn" hidden></div>
+        </div>
+        <div class="hint">收藏夹 / 订阅追更前，请先在 option.yml 的 auth 中填写 username、password；批次节奏按上面选的档位生效，走代理时会自动降档。</div>
+        <div class="meta" id="scheduleStats"></div>
+        <div class="list" id="scheduleList"></div>
+      </div>
+    </section>
+
+    <!-- VPN -->
+    <section class="panel" id="tab-vpn">
+      <div class="card">
+        <div class="section-title">mihomo 内核</div>
+        <div class="kv">
+          <div><span>状态</span><b id="vpnState">—</b></div>
+          <div><span>内核</span><b id="vpnVersion">—</b></div>
+          <div><span>端口</span><b id="vpnPort">—</b></div>
+          <div><span>系统代理</span><b id="vpnSysProxy">—</b></div>
+          <div><span>TUN</span><b id="vpnTun">—</b></div>
+        </div>
+        <div class="row-actions vpn-kernel-actions">
+          <button class="btn primary" id="btnVpnInstall">安装 / 更新内核</button>
+          <button class="btn" id="btnVpnStart">启动</button>
+          <button class="btn ghost" id="btnVpnStop">停止</button>
+          <button class="btn ghost" id="btnVpnOpen">打开目录</button>
+          <button class="btn ghost" id="btnVpnDiagnose">诊断</button>
+          <button class="btn ghost" id="btnVpnLog">内核日志</button>
+        </div>
+        <div class="row-actions vpn-wintun" id="vpnWintunRow" hidden>
+          <button class="btn ghost mini" id="btnVpnWintun">下载 wintun.dll</button>
+          <span class="vpn-wintun-tip">缺少 wintun.dll，TUN 暂不可用；下载后以管理员身份启动内核即可。</span>
+        </div>
+        <div class="progress"><div class="bar" id="vpnBar"></div></div>
+        <div class="diag" id="vpnDiag" hidden>
+          <div class="row-actions diag-head">
+            <span class="diag-meta" id="vpnDiagMeta">—</span>
+            <div class="spacer"></div>
+            <button class="btn ghost mini" id="btnVpnDiagCopy">复制报告</button>
+          </div>
+          <div class="diag-checks" id="vpnDiagChecks"></div>
+          <div class="diag-exit" id="vpnDiagExit"></div>
+          <pre class="diag" id="vpnDiagReport"></pre>
+        </div>
+        <div class="hint" id="vpnHint">首次使用先安装内核；默认设置系统代理，TUN 需要管理员权限和 wintun.dll。</div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">订阅</div>
+        <div class="downloadbar">
+          <input id="vpnSubUrl" type="text" placeholder="Clash / Mihomo 订阅地址或本机 YAML 路径" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnVpnSub">保存并更新</button>
+        </div>
+        <div class="row-actions">
+          <label class="check-all"><input type="checkbox" id="vpnTunToggle"> 使用 TUN</label>
+          <label class="check-all"><input type="checkbox" id="vpnSysToggle" checked> 设置系统代理</label>
+          <div class="spacer"></div>
+          <select id="vpnMode" class="mini-select" title="代理模式">
+            <option value="rule">规则</option>
+            <option value="global">全局</option>
+            <option value="direct">直连</option>
+          </select>
+          <button class="btn ghost" id="btnVpnMode">应用模式</button>
+        </div>
+        <div class="row-actions vpn-sub-actions">
+          <div class="vpn-sub-badges" id="vpnSubBadges"></div>
+          <div class="spacer"></div>
+          <select id="vpnSubAuto" class="mini-select" title="订阅自动更新">
+            <option value="0">自动更新：关闭</option>
+            <option value="12">自动更新：每 12 小时</option>
+            <option value="24">自动更新：每 24 小时</option>
+            <option value="72">自动更新：每 72 小时</option>
+          </select>
+          <button class="btn ghost mini" id="btnVpnAutoSave">保存</button>
+          <button class="btn ghost mini" id="btnVpnPaste">粘贴订阅内容</button>
+        </div>
+        <div class="vpn-paste" id="vpnPasteBox" hidden>
+          <textarea class="modal-textarea vpn-paste-area" id="vpnPaste" placeholder="把浏览器里下载/复制的订阅内容粘到这里（YAML 或 Base64）" spellcheck="false"></textarea>
+          <div class="row-actions">
+            <button class="btn primary" id="btnVpnPasteSave">导入</button>
+            <button class="btn ghost" id="btnVpnPasteCancel">取消</button>
+          </div>
+        </div>
+        <div class="vpn-backup">
+          <div class="vpn-backup-head">
+            <span class="vpn-backup-title">订阅备份</span>
+            <span class="vpn-backup-meta" id="vpnBackupMeta"></span>
+          </div>
+          <div class="list" id="vpnBackupList"></div>
+        </div>
+        <div class="hint" id="vpnSubHint">支持订阅链接、Base64、本机 YAML/TXT 文件；订阅原文只保存在本机。</div>
+      </div>
+
+      <div class="card">
+        <div class="row-head">
+          <div>
+            <div class="section-title">节点</div>
+            <div class="meta" id="vpnNodesMeta">启动后显示策略组</div>
+          </div>
+          <div class="row-actions vpn-node-tools">
+            <input id="vpnNodeSearch" class="vpn-search" type="search" placeholder="搜索节点" autocomplete="off" spellcheck="false">
+            <select id="vpnNodeSort" class="mini-select" title="节点排序">
+              <option value="delay">延迟优先</option>
+              <option value="name">名称</option>
+              <option value="none">订阅顺序</option>
+            </select>
+            <button class="btn ghost mini" id="btnVpnBest">测速并选最快</button>
+            <button class="btn ghost mini" id="btnVpnRefreshNodes">刷新</button>
+            <button class="btn ghost mini" id="btnVpnDelays">测速</button>
+          </div>
+        </div>
+        <div class="list" id="vpnGroups"></div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">接管 JMComic</div>
+        <div class="row-actions">
+          <button class="btn primary" id="btnVpnUseJm">让 JMComic 走 VPN</button>
+          <button class="btn ghost" id="btnVpnResetJm">恢复跟随系统</button>
+        </div>
+        <div class="hint">只修改 option.yml 的 proxies，不改系统代理。</div>
+        <div class="row-actions vpn-autostart">
+          <label class="check-all"><input type="checkbox" id="vpnAutostart"> 开机自启 HUD</label>
+        </div>
+        <div class="hint">在 Windows 启动文件夹放一个启动项。</div>
+      </div>
+    </section>
+
+    <!-- 代理 -->
+    <section class="panel" id="tab-proxy">
+      <div class="card">
+        <div class="section-title">当前网络</div>
+        <div class="kv">
+          <div><span>option.yml</span><b id="proxyConfigured">—</b></div>
+          <div><span>系统代理</span><b id="proxySystem">—</b></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn primary" id="btnProxyScan">扫描本机代理</button>
+          <button class="btn ghost" id="btnProxyTest">实测网络</button>
+          <button class="btn ghost" id="btnProxySystem">跟随系统</button>
+          <button class="btn ghost" id="btnProxyOff">不用代理</button>
+        </div>
+        <div class="downloadbar" style="margin-top:10px">
+          <input id="proxyInput" type="text" placeholder="手动地址：127.0.0.1:7890 / clash / socks5h://127.0.0.1:1080" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnProxyApply">应用</button>
+        </div>
+        <div class="hint">扫描会检查系统代理、环境变量和常见端口，并逐个实测；确认可用才写入配置。</div>
+      </div>
+      <div class="list" id="proxyResults"></div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="panel" id="tab-settings">
+      <div class="settings-head">
+        <div class="settings-nav" id="settingsNav" role="tablist" aria-label="设置模块">
+          <button class="settings-nav-item active" type="button" role="tab" data-settings-group="account">账号</button>
+          <button class="settings-nav-item" type="button" role="tab" data-settings-group="search">搜索与缓存</button>
+          <button class="settings-nav-item" type="button" role="tab" data-settings-group="network">网络与下载</button>
+          <button class="settings-nav-item" type="button" role="tab" data-settings-group="system">本地库与系统</button>
+        </div>
+        <div class="settings-nav-hint" id="settingsNavHint">登录、自动签到与账号状态</div>
+      </div>
+      <div class="settings-group active" data-settings-group="account">
+      <div class="card">
+        <div class="section-title">账号</div>
+        <div class="account-line">
+          <span class="account-state" id="accountState">未配置</span>
+          <span class="meta" id="accountMeta"></span>
+        </div>
+        <div class="form">
+          <label>用户名<input id="accountUser" autocomplete="username" placeholder="JM 用户名"></label>
+          <label>密码<input id="accountPass" type="password" autocomplete="current-password" placeholder="留空表示不修改"></label>
+        </div>
+        <label class="checkline"><input id="accountAuto" type="checkbox" checked> HUD 启动时自动登录</label>
+        <label class="checkline"><input id="accountAutoCheckin" type="checkbox" checked> 登录成功后自动签到（每天一次）</label>
+        <div class="account-line">
+          <span class="account-state" id="checkinState">未签到</span>
+          <span class="meta" id="checkinMeta"></span>
+        </div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn primary" id="btnAccountSave">保存并登录</button>
+          <button class="btn ghost" id="btnAccountLogin">测试登录</button>
+          <button class="btn ghost" id="btnAccountCheckin">立即签到</button>
+          <button class="btn ghost" id="btnAccountLogout">退出登录</button>
+          <button class="btn ghost" id="btnAccountClear">清除账号</button>
+        </div>
+        <div class="hint">账号密码写入 option.yml 的 auth 段（本机明文，密码不会回显）；登录态缓存在 .hud\auth.json。收藏夹、订阅追更和部分敏感题材需要登录。签到结果保存在 .hud\checkin.json，同一天同一账号不会重复请求。</div>
+      </div>
+      </div>
+      <div class="settings-group" data-settings-group="search">
+      <div class="card">
+        <div class="section-title">搜索翻译</div>
+        <div class="account-line">
+          <span class="account-state" id="translateState">未开启</span>
+          <span class="meta" id="translateMeta"></span>
+        </div>
+        <label class="checkline"><input id="translateEnabled" type="checkbox"> 将外文搜索结果标题翻译为中文</label>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn ghost" id="btnTranslateRefresh">刷新模型状态</button>
+        </div>
+        <div class="hint">本地离线模型放在项目 models\ 目录，不联网、不调用第三方翻译接口。只翻搜索结果标题，不翻作者/标签；结果会缓存。首次启用需要加载模型，可能要几秒。</div>
+      </div>
+      <div class="card">
+        <div class="section-title">搜索封面</div>
+        <div class="account-line">
+          <span class="account-state" id="coverState">未开启</span>
+          <span class="meta" id="coverMeta"></span>
+        </div>
+        <label class="checkline"><input id="coverEnabled" type="checkbox"> 在搜索结果中显示封面预览</label>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn ghost" id="btnCoverRefresh">刷新状态</button>
+        </div>
+        <div class="hint">默认关闭。开启后只按需抓取搜索列表的 3:4 小图，最多 2 并发、每张间隔 0.35 秒、磁盘缓存；图床很慢时单张仍可能等十几秒，建议只在网络顺畅时开启。</div>
+      </div>
+      <div class="card">
+        <div class="section-title">记忆文件夹</div>
+        <div class="account-line">
+          <span class="account-state" id="memoryState">未开启</span>
+          <span class="meta" id="memoryMeta"></span>
+        </div>
+        <label class="checkline"><input id="memoryEnabled" type="checkbox" checked> 记住搜索页、标题/概述/标签和封面，下次优先使用</label>
+        <div class="form memory-limits" id="memoryLimits">
+          <label>车号记录<input id="memoryMaxAlbums" type="number" min="100" max="50000" step="100"></label>
+          <label>搜索页缓存<input id="memoryMaxSearches" type="number" min="20" max="2000" step="20"></label>
+          <label>封面缓存<input id="memoryMaxCovers" type="number" min="100" max="20000" step="100"></label>
+          <label>导入失败记录<input id="memoryMaxFailures" type="number" min="100" max="5000" step="100"></label>
+        </div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn" id="btnMemoryLimits">保存上限</button>
+          <button class="btn ghost" id="btnMemoryRefresh">刷新状态</button>
+          <button class="btn ghost" id="btnMemoryClear">清空记忆</button>
+        </div>
+        <div class="hint">缓存超过上限时自动删除最旧的记录。车号记录 100–50000，搜索页 20–2000，封面 100–20000，导入失败记录 100–5000；修改后立即按新上限裁剪。</div>
+        <div class="hint">记忆文件放在项目根目录 memory\：albums.json 记录车号信息，imported.json 记录已导入的车号，failures.json 记录导入分析时查不到的车号和原因，searches\ 缓存搜索页，covers\ 缓存封面小图。只保存公开的展示信息，不保存账号、密码或 cookies。新关键词仍需搜索一次；相同查询/筛选/页码、已记录的本子详情和封面会优先用本地记忆。清空不影响下载文件。</div>
+        <div class="meta" id="memoryFailures"></div>
+      </div>
+      </div>
+      <div class="settings-group" data-settings-group="network">
+      <div class="card">
+        <div class="section-title">网络线路</div>
+        <div class="account-line">
+          <span class="account-state" id="networkState">未测速</span>
+          <span class="meta" id="networkMeta"></span>
+        </div>
+        <div class="net-lines" id="networkDetail"></div>
+        <div class="form net-manual">
+          <label>API 线路<select id="networkApiSelect"></select></label>
+          <label>图片图床<select id="networkImageSelect"></select></label>
+        </div>
+        <div class="row-actions" style="margin-top:8px">
+          <button class="btn" id="btnNetworkApplyManual">应用手动线路</button>
+          <button class="btn ghost" id="btnNetworkResetManual">恢复自动</button>
+        </div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn primary" id="btnNetworkOptimize">测速并选线</button>
+          <button class="btn ghost" id="btnNetworkRefresh">刷新状态</button>
+        </div>
+        <div class="hint">参考 JM App 的分流机制：自动拉取官方线路表，分别测 API 线路和封面图床的延迟，把最快的排到最前；结果缓存 24 小时，HUD 重启后直接使用。测速只发少量小请求，不会批量扫库。登录账号不会解锁单独的下载通道，图片仍走同一组图床；登录主要用于敏感题材、收藏夹和需要账号的内容。<br>手动选择会一直生效（重启也保留）；点“测速并选线”会清除手动选择并回到自动结果。</div>
+      </div>
+      <div class="card">
+        <div class="section-title">下载 / 导入设置</div>
+        <div class="form">
+          <label>客户端<select id="setImpl"><option value="api">api（移动端）</option><option value="html">html（网页端）</option></select></label>
+          <label>图片并发<input id="setImage" type="number" min="1" max="64" step="1"></label>
+          <label>章节并发<input id="setPhoto" type="number" min="1" max="64" step="1"></label>
+          <label>单次导入本子上限<input id="setImportMax" type="number" min="0" max="10000" step="1"></label>
+        </div>
+        <label class="checkline"><input id="setAppendId" type="checkbox" checked> 本子目录末尾补车号（如 标题 [JM350234]）</label>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn primary" id="btnSaveSettings">保存设置</button>
+          <button class="btn ghost" id="btnOpenOption">打开配置文件</button>
+          <button class="btn ghost" id="btnOpenExport">打开导出目录</button>
+        </div>
+        <div class="hint">导入上限填 0 表示不限制；填正整数时只分析前 N 个本子，超出的会提示被忽略。客户端、图片并发、章节并发写入 option.yml，导入上限写入 .hud\import.json，补车号开关写入 .hud\naming.json。<br>补车号默认开启：导入和下载的本子目录名末尾会追加 [JM车号]；关闭后只影响新任务。库工具栏的「补车号」可按本地导入记录/旧日志给旧目录补后缀，无法识别的目录会列出。</div>
+      </div>
+      </div>
+      <div class="settings-group" data-settings-group="system">
+      <div class="card">
+        <div class="section-title">本地库显示</div>
+        <label class="checkline"><input id="setLibraryCover" type="checkbox" checked> 展示封面图（关闭后像搜索结果一样按行排列）</label>
+        <div class="hint">只影响「库」标签页的排列方式，立即生效并保存在本机浏览器；封面图从本地缩略图读取，不额外联网。关闭后仍可阅读、打开、导出和勾选批量操作。</div>
+      </div>
+      <div class="card">
+        <div class="section-title">运行信息</div>
+        <div class="kv" id="aboutKv"></div>
+      </div>
+      <div class="card">
+        <div class="section-title">调试日志</div>
+        <div class="form">
+          <label>日志级别
+            <select id="logLevel">
+              <option value="DEBUG">DEBUG（最详细）</option>
+              <option value="INFO" selected>INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </label>
+        </div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn primary" id="btnApplyLogLevel">应用日志级别</button>
+          <button class="btn ghost" id="btnOpenLogDir">打开日志目录</button>
+          <button class="btn ghost" id="btnDiagnostics">生成诊断报告</button>
+        </div>
+        <div class="hint">日志目录：logs\；每次启动新建 hud-日期-时间-进程号.log（2MB × 5 轮转），启动期 stdout/stderr 也写入该文件。下载明细在 logs\tasks\，诊断报告在 logs\。环境变量 JM_HUD_LOG_LEVEL=DEBUG 可在启动时开启调试。</div>
+      </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="console" id="console">
+    <div class="console-head">
+      <span><i class="dot"></i>输出 <small id="logCount" class="log-count">0</small></span>
+      <div class="row-actions">
+        <select id="logFilter" class="mini-select" title="日志级别过滤">
+          <option value="debug">全部</option>
+          <option value="info" selected>INFO+</option>
+          <option value="warning">WARN+</option>
+          <option value="error">ERROR</option>
+        </select>
+        <button class="mini" id="btnOpenLog" title="打开日志目录">日志</button>
+        <button class="mini" id="btnLoadHistory" title="载入日志文件最近 120 行">历史</button>
+        <button class="mini" id="btnCopyLog" title="复制当前可见日志">复制</button>
+        <button class="mini" id="btnClearLog">清空</button>
+        <button class="mini" id="btnToggleConsole">收起</button>
+      </div>
+    </div>
+    <div class="logs" id="logs"></div>
+  </footer>
+</div>
+
+<!-- 阅读器 -->
+<div class="reader hidden" id="reader">
+  <div class="reader-head">
+    <button class="btn ghost" id="btnReaderClose">返回</button>
+    <div class="reader-title" id="readerTitle">阅读</div>
+    <div class="row-actions">
+      <button class="btn ghost" id="btnReaderMode">双页</button>
+      <button class="btn ghost" id="btnReaderFolder">文件夹</button>
+    </div>
+  </div>
+  <div class="reader-body" id="readerBody"></div>
+</div>
+
+<!-- 通用弹层 -->
+<div class="modal hidden" id="modal">
+  <div class="modal-card">
+    <button class="modal-close" id="modalClose">✕</button>
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>

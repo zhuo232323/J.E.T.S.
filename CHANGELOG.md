@@ -1,0 +1,820 @@
+# Changelog
+
+本文件记录 jmcomic 上游与 HUD 的版本变化。HUD 自 1.0.0 起使用独立版本号（1.x），
+上游 jmcomic 仍使用 2.x。2.7.0 之前的更新记录请见 GitHub Releases。
+
+条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [2.0.0] - 2026-11-29
+
+### Summary
+
+HUD 2.0：把这一轮散在 1.9.x 里的工作合并成正式版本——VPN 模块（五档节奏与规则联动、
+订阅自动更新与回滚、Cloudflare 指纹协商、诊断体检、节点记忆与一键最快、wintun 一键就绪、
+崩溃自愈、退出后自动恢复）、下载进度修复与一键修复缺页、网络状态四态显示、
+搜索「已入库 / 重新下载」。1.9.x 的条目保留在下面作为逐次记录。
+
+### Added
+
+- `HudApp._library_album_ids()`：顶层目录名 → 车号映射，60 秒缓存，下载完成后自动失效。
+- `HudApp._annotate_library()` / `_annotate_library_album()`：给搜索/排行/详情结果补
+  `in_library`、`library_rel` 字段（复制条目，不污染记忆缓存）。
+- `search_local()` 的条目本身就是「已入库」，同步带上 `in_library=True` 与 `library_rel`。
+- 前端 `.badge.inlib` 样式；结果卡片与详情弹窗按 `in_library` 切换「下载 / 重新下载」。
+
+### VPN
+
+- 退出 HUD 时若 mihomo 正在运行，记下 `resume_pending`；下次启动 2 秒后自动恢复内核与系统代理，
+  避免「刚进界面是系统直连、下载绕开 VPN」；用户主动点停止不会触发自动恢复。
+- `status()` 暴露 `resume_on_start` / `resume_pending`；启动恢复成功后推 `vpn` 事件 `action=resumed`。
+
+### Changed
+
+- 搜索结果副标题里的徽标放在车号之后、正文之前，避免被 `text-overflow` 截断。
+- 拿不到本地库路径（例如没加载 `option.yml` 的测试环境）时只记 debug 日志，不影响搜索。
+
+### Tests
+
+- 新增 `tests/manual/test_search_library.py` 7 项：目录→车号映射、缓存与强制刷新、路径缺失、
+  条目/详情标注、原始条目不被写入、非 dict 条目原样。
+- 新增 `tests/manual/test_vpn_resume.py` 7 项：`pending_resume()` 的各种不满足条件、开关关闭、
+  运行中不恢复、`clear_resume()` 落盘、主动停止清标记、`_vpn_resume_async()` 起线程并在完成后清标记。
+
+## [1.9.3] - 2026-11-29
+
+### Summary
+
+下载页新增「一键修复缺页」：按车号并行查详情、比对页数与本地图片数，把缺页的本子按缺口降序排进修复队列；
+同时多选下载/修复不再截断，超过单任务 5 本的按「平均分」拆成多个任务。
+
+### Added
+
+- `HudApp.start_repair_scan(auto_queue=True)` / `cancel_repair_scan()` / `repair_scan_status()`：全库扫描比对，
+  4 路并发详情请求、可随时停止、进度按 0.4 秒节流推送 `repair_scan` 事件。
+- 记忆库里已记官网页数、且本地张数已经够的本子直接算「齐全」，不再发详情请求（几百本库里只有真可疑的才联网）。
+- 下载页「一键修复缺页」「停止比对」按钮与进度文案（`#btnRepairScan`、`#btnRepairScanStop`、`#repairScanMeta`）。
+- `split_evenly(items, limit)`：`parts = ceil(n/limit)`、前 `n % parts` 份各多 1（12 本 → 4/4/4），
+  杜绝 5+5+2 这种按上限切法；`page_gap(local, remote)` 统一缺口计算。
+- `hud/repair.py` 的 `MAX_SUBMIT = 200`：修复一次最多 200 本（原先 5 本）。
+
+### Changed
+
+- `start_download()` / `start_repair()` 改为按 `MAX_TASK_IDS = 5` 平均拆任务，返回 `tasks` 与 `count`；
+  `/api/download`、`/api/library/repair` 同步带上这两个字段（`task`/`position` 保留）。
+- `parse_ids()` 单次上限从 5 提到 `MAX_SUBMIT_IDS = 200`，号段同限制，错误文案说明超过要拆开。
+- 前端「加入队列」「修复缺失页」多选时提示「已平均拆成 N 个任务（每个最多 5 个）」。
+
+### Tests
+
+- 新增 `tests/manual/test_task_split.py`（34 项）：均分算法（含 12→4/4/4、不是 5/5/2）、缺口计算、200 上限、
+  扫描去重与详情比对（含 `count` 字段与记忆页数快捷路径）、状态机（重复启动/未运行取消/needs 隔离）、
+  真实入队拆分（12 号 3 任务、11 目录 4/4/3）。
+
+## [1.9.2] - 2026-11-29
+
+### Summary
+
+修复「下载」页的进度显示：进度条长时间停在 0～1%、总数虚高（曾出现 `7 / 944` 却几乎全部下载完成）、
+失败数被覆盖、排队时也显示下载时长。根因是进度计数依赖 `image.after` 日志，而 `_JmNoiseFilter`
+挂在 logger 上把这批记录整条丢弃，`_JmLogHandler` 根本收不到；同时分母把「专辑总页数」和
+「每章图片数」累加了两遍。
+
+### Fixed
+
+- `_JmNoiseFilter` 增加 `drop_images` 开关：logger 上保留 `image.*`（只做截断），逐图记录只被会话日志的
+  FileHandler 丢弃；任务日志仍保留明细。
+- 分母只取专辑「总页数」（整本图片数），章节只在「只下章节」的任务里按章节 id 去重兜底，不再翻倍。
+- 缓存命中的图片只计一次（不再因为 `图片已存在` 额外 +1）。
+- `image.failed` 计入已处理数和失败张数；`_download_worker` 不再用「失败专辑数」覆盖图片失败数，新增
+  `failed_albums`。
+- 新增 `DownloadTask.percent()`：有章节信息时按「已完成章节 + 当前章节图片比例」计算，进度条可在章节内部
+  平滑移动、章节完成时归位，任务结束（成功/部分失败）固定 100%。
+- 排队中任务的耗时显示改为「等待 Ns」（下载耗时从真正开始算），不再把排队时间伪装成下载时长；超过 1 分钟显示
+  `1m05s`。
+- 完成数文案改为 `第 2 / 5 章 · 图片 120 / 300（失败 3 张）`；状态行排队显示「排队中…」，部分失败时
+  toast 提示具体失败张数。
+- 「新建下载」提示改为「手动下载沿用 option.yml 线程设置；定时任务按节奏档位跑（默认图 2 / 章节 1）」。
+
+### Tests
+
+- 新增 `tests/manual/test_task_progress.py`（16 项）：总页数与章节图片数不重复累加、只下章节兜底与去重、
+  缓存图只计一次、失败图计入已处理、章节进度与平滑、完成归 100%、快照字段与排队耗时、过滤器保留
+  `image.*`、FileHandler 仍丢弃逐图日志、长消息截断，以及 handler 接线（`image.after` 真正推进 `done`）。
+- 新增 `tests/manual/test_task_progress_ui.js`（8 个场景）：章节/图片文案、窄进度保留小数、排队文案、
+  indeterminate 兜底、部分失败 toast 带失败张数、清空任务归零。
+- 回归：`test_vpn*` 56、`test_sched*` 44、`test_net_mode` 15、`node --check`、`check_html`（222 ids）、
+  8 个前端 UI 测试全通过。
+
+## [1.9.1] - 2026-11-29
+
+### Summary
+
+修正顶栏「网络状态」显示与真实流量不一致的问题：以前只要 `option.yml` 里没有代理就显示「直连」，
+即使 VPN 已经把系统代理指向 mihomo；代理端口已经挂掉时也照样显示「代理」。现在状态由
+`HudApp.net_mode()` 统一计算，区分「代理 / 系统代理 / 直连」，并在代理端口无人监听时标红。
+
+### Fixed
+
+- **网络状态三态**：`status()` 新增 `net_mode`（`mode/label/warn/detail/proxy/system/vpn_running`）。
+  `mode=proxy` 表示 JMComic 请求经 `option.yml` 的代理；`mode=system` 表示只有系统代理在生效、
+  JMComic 尚未接管（下载仍直连，提示去点「接管 JMComic」）；`mode=direct` 表示完全直连。
+- **死代理标红**：`_proxy_alive()` 以 0.35 秒超时探测代理端口并缓存 5 秒，端口无人监听时
+  顶栏显示「代理未连通」并在 tooltip 里说明原因，不再把坏代理显示成可用。
+- **占位值不再误判**：`ProxyBuilder.build_by_str("null")` 会返回 `{"http": "null"}`，旧逻辑用
+  `Object.keys(effective).length` 判断，`""`/`null`/`{}`/`auto` 都会让顶栏显示「代理」。现在
+  `_proxy_targets()` 先把这些占位值过滤掉，只有真正的地址才算代理。
+- **`proxies: system`**：能解析出系统代理时显示「代理」并注明「跟随系统代理（option.yml:
+  proxies: system）」；系统代理没开时显示「直连」并说明实际直连，不会再停留在一个假的「代理」。
+- **弹窗与代理页可读化**：「网络状态」弹窗从三段 JSON 改成结论/说明/代理/系统代理/VPN 内核
+  五行；代理页的 `option.yml` 与 `系统代理` 从 `JSON.stringify` 改成 `host:port` 文本或
+  「未设置（直连）」「未开启」。
+- **样式**：新增 `.pill.warn`（红色状态点）。
+
+### Tests
+
+- 新增 `tests/manual/test_net_mode.py`（15 项）：`_proxy_targets` 的字符串/dict/JSON/空值/
+  占位值、`_proxy_addr` 的 `http://`/裸地址/带认证/`[::1]`/别名，以及 `net_mode()` 的代理存活、
+  代理已死、VPN 运行中备注、直连、系统代理未接管、系统代理已死、`proxies: system` 已解析、
+  `proxies: system` 但系统代理未开、端口无法解析等分支。
+
+## [1.9.0] - 2026-11-29
+
+### Summary
+
+定时任务从「固定并发 3/2」升级为「五档节奏 + 跟随 VPN 规则 + 流量守门」：用户按风险偏好选
+大运/轿车/飞机/火箭/闪电，走代理自动降 1.5 档，命中风控特征再自动降一档；每日本地流量预算
+用完即停批。同时修正了机场订阅的兼容性——面板按 UA 返回的「Base64 节点列表」会自动改用
+`?flag=clash` 与 Clash 客户端 UA 重新协商，半截 YAML（面板发完不发 EOF）也能被识别并重试。
+
+### Added
+
+- **下载节奏五档**：🚚 大运 / 🚗 轿车（默认）/ ✈️ 飞机 / 🚀 火箭 / ⚡ 闪电，逐档放大并发与
+  每日额度、缩短章节间隔；档位之间用小数插值（`profile_at`），因此「降 1.5 档」这类粒度可落地。
+- **VPN 规则联动**：`VpnManager.route_for(host)` + `match_rule_target()` 解析订阅 rules，判断当前
+  API 域名是走代理、直连还是被 REJECT；走代理自动降 1.5 档（最低到大运），`REJECT` 直接拦下
+  本批。面板「实际生效」一行会写明命中哪条规则、走了哪条出口。
+- **风控自动降档**：任务失败且命中 403/429/451、封禁/风控/访问频繁等特征时 `penalty +1`，
+  成功一次再 `-0.5`（0–5 档），避免连续撞墙。
+- **流量守门**：`flow_budget_gb`（0–2048，0 = 不限，默认 50）按实际下载字节累计，超预算立即
+  取消本批；`after_image` 插件顺带做每图随机停顿（图片级节奏），并计入当日用量。
+- **随机抖动**：本间间隔在档位区间内随机，每 N 本插入一次 2–10 分钟长停顿，避免固定节奏。
+- **每日本数是软阈值**：五档的每日软额度放宽到 大运 10 / 轿车 20 / 飞机 30 / 火箭 50 / 闪电 100 本，
+  批次 2/3/5/8/12；超过本数额度不再硬停，而是再降 0.5 档、每批只下 1 本继续慢跑（每日批次仍是
+  硬上限）。想更保守就把档位往前调，而不是被额度卡死。
+- **闪电档免责确认**：选择 ⚡ 需在弹窗勾选「我了解风险」才会提交（纯提醒，不构成担保）。
+- **订阅协商**：`SUB_ALT_UA`（clash-verge）、`_with_flag_clash()`、`_negotiate_clash()`、
+  `_node_list_scheme()`、`_subscription_complete()`；支持「允许半截内容 + 完整性校验」，
+  针对面板发完不发 EOF 的情况。
+
+### Changed
+
+- `fetch_subscription` 改为 `allow_partial=True` + `early_probe`：先少量字节判断是不是节点列表，
+  是就立刻改走 `flag=clash` 协商，不再空等 40 秒超时。
+- 定时任务面板：`#schedulePolicy`、`#scheduleStats` 改用实际生效 profile；新增档位选择器、
+  实际节奏/VPN 路由说明、流量预算输入与进度条。
+- `hud/__init__.py` 版本号升到 1.9.0。
+
+### Tests
+
+- 新增 `tests/manual/test_sched_vpn.py`（44 项）：规则匹配（DOMAIN/SUFFIX/KEYWORD/REGEX、
+  IP-CIDR→UNKNOWN、direct/global）、档位插值与降档、流量计量、风控识别、`set_tier`/
+  `set_flow_budget` 校验、REJECT 拦截与路由缓存、status 形状、`_finish` 惩罚升降、
+  本数软额度不拦截批次/批次硬上限仍拦截/额度边界。
+- `test_vpn*.py` 56 项、`test_sched_vpn.py` 44 项全部通过；`node --check` 与 HTML 结构检查通过。
+
+## [1.8.0] - 2026-11-29
+
+### Summary
+
+VPN 面板从「能连上」升级到「能自己解释为什么连不上、能自动维护订阅」：新增一键网络体检
+（直连/代理出口 IP 对比）、节点搜索排序与一键切最快、粘贴订阅内容兜底 Cloudflare、订阅
+自动更新与 3 份备份回滚、TUN 缺 wintun.dll 时自动补齐、开机自启、崩溃自动重启、内核日志抽屉。
+
+### Added
+
+- **网络体检**：`VpnManager.diagnose()` 逐项检查内核文件/进程、控制台 API、系统代理、订阅、
+  当前节点，并分别经直连与 `127.0.0.1:port` 取 `cdn-cgi/trace` 出口 IP 对比；出口 IP 相同即
+  提示「流量可能没走代理（规则直连或 Mode=direct）」。面板「诊断」按钮展示逐项结果与可复制报告
+  （`GET /api/vpn/diagnose`）。
+- **节点体验**：节点列表支持搜索与按延迟/名称排序（前端本地过滤，不重复请求）；切换节点会被
+  记住（`last_selection`），内核重启/自动重启后自动恢复；「测速并选最快」一次拉全部策略组延迟
+  并切到每组最快节点（`POST /api/vpn/best`）。
+- **Cloudflare 兜底**：订阅下载按 `chrome → safari17_0 → edge101` 轮换指纹重试；全部被验证页
+  挡住时提示改用「粘贴订阅内容」（`source` 直接接受多行 YAML / 单行 Base64，面板新增 textarea）。
+- **订阅自动更新**：`sub_auto_update_hours`（0=关闭，默认 24，上限 168），后台每 120 秒最多检查
+  一次，到期自动重新下载；失败保留旧订阅并只记警告。订阅新鲜度 `age_hours`/`stale` 与「订阅已
+  N 未更新」徽标。
+- **备份与回滚**：每次更新订阅前把旧文件轮转为 `subscription.yaml.bak.1..3`，面板列出时间/大小，
+  一键回滚（`GET /api/vpn/backup`、`POST /api/vpn/restore`）。
+- **TUN 一键就绪**：缺 `bin\wintun.dll` 时自动从 wintun.net / GitHub 下载 zip 并提取 amd64 版；
+  非管理员会明确提示需要以管理员身份运行（`POST /api/vpn/wintun`、`tun_support.can_install`）。
+- **开机自启**：`%APPDATA%\...\Startup\JMComicHUD.cmd` 写入/删除，「接管 JMComic」卡片勾选框。
+- **崩溃自愈**：内核意外退出后 3 秒自动重启（策略取当前设置），5 分钟内最多 2 次，超出则停止并
+  提示；`auto_restart` 可在设置中关闭。
+- **内核日志抽屉**：面板直接看 `mihomo.log` 末尾 200 行与文件路径（`GET /api/vpn/log`）。
+
+### Changed
+
+- `status()` 增加 `auto_restart`、`autostart`、`last_selection`；`subscription` 增加
+  `age_hours`、`auto_update_hours`、`stale`、`backups`；`tun_support` 增加 `can_install`。
+- 订阅保存会记录 `sub_updated_ts`，作为自动更新与新鲜度判断的时间基准。
+- `set_subscription` 支持 `paste` 来源，名称记为「粘贴的订阅」。
+
+### Tests
+
+- 新增 `tests/manual/test_vpn_ops.py`（24 项）：备份轮转/回滚、粘贴识别、设置校验、自动更新判定、
+  开机自启写入、wintun 提取优先级、诊断结论（用 stub 管理器覆盖健康/出口相同/未运行三种情况）。
+- `tests/manual/test_vpn.py` 适配指纹轮换（验证页会重试 3 次）。
+- 合计 56 项单元测试通过；前端 `node --check`、`tests/manual/check_html.py`、7 个既有 UI 测试通过。
+
+## [1.7.1] - 2026-11-29
+
+### Summary
+
+修好「填了订阅链接却拉不下来」：订阅下载改为流式 + 低速判定 + 3 次重试，慢速机场不再被
+30 秒总超时掐死；失败时给出能照做的中文原因（Cloudflare 人机验证、链接过期、返回 HTML 等），
+下载进度实时显示在 VPN 面板。
+
+### Fixed
+
+- 订阅下载用 `http_get`（curl_cffi `stream=False`）时 `timeout` 是**总传输时限**：
+  `dasho.pqjc.site` 这类被 Cloudflare 挡住的慢线路在 30 秒后被 `curl: (28)` 硬切断，
+  `subscription.yaml` 从未落盘，UI 里自然没有节点。
+- curl (28) 现在翻译成「N 秒内没收到新数据（已接收 X）」，Cloudflare 拦截、
+  HTTP 401/403/404、200 返回 HTML、空响应各自给出可操作提示。
+
+### Changed
+
+- 新增 `http_get_streamed()`（`stream=True` + 低速窗口 10+30 秒 + 总兜底 300 秒 + 32 MB 上限
+  + 进度回调）与 `fetch_subscription()`（最多 3 次、退避 2/5 秒；5xx/429/空响应重试，
+  人机验证页不重试）。
+- `set_subscription()` 下载期间不再长时间持有 `_op_lock`，只设 busy + 进度，落盘仍在锁内；
+  内核正在运行时提示「重启 VPN 后生效」。
+- `prefetch_providers()` 也改用流式下载（45 秒兜底），避免 provider 拖住启动。
+- 前端 VPN 面板轮询时显示下载进度/重试文案（原来只显示 `last_error`）。
+
+### Tests
+
+- `tests/manual/test_vpn.py` 新增 `LocalPanelTests`：本地 `ThreadingHTTPServer` 模拟慢速滴流
+  （640 B/s）、503 重试、Cloudflare 验证页、HTML、空响应共 7 项；全套 32 项 OK。
+
+## [1.7.0] - 2026-11-29
+
+### Summary
+
+本地库支持「修复缺失页」：勾选缺页的本子，一键把没下完的页面补回来；只补缺的、不动已有的，
+存进库里真实目录（单章节不再多套一层）。
+
+### Added
+
+- `hud/repair.py`：`parse_rels()`（≤5 本、拒绝路径穿越）、`existing_variant()`（同名主干任意后缀即算已下载）、
+  `image_target()`（把规则路径重定基到真实库目录）、`plan()`（只列缺页）、`download_missing()`（并发补页、可取消、带进度）。
+- `hud/library.py`：条目新增 `expect`（官网页数）与 `missing`（缺页数）；`build_items()` 从记忆库 `pages` 推算。
+- `hud/core.py`：`start_repair()`、`_repair_option()`、`_repair_worker()`；`DownloadTask` 增 `kind`/`rels`，
+  修复任务与下载共用队列、顺序执行。
+- `hud/server.py`：`POST /api/library/repair`。
+- 前端：库页「修复缺失页（N）」按钮、卡片橙色「缺 N 页」角标、队列里显示「修复 N 本」。
+
+### Changed
+
+- 修复任务图片并发固定 2，任务间仍保留 3 秒间隔；一次最多 5 本（与手动下载同一准则）。
+
+### Fixed
+
+- 下到一半的本子以前只能整本重下；现在按官网页数逐页比对，只补缺失页。
+- 本地是 `.webp`、目标名是 `.jpg` 的情况不再重复下载。
+- 本子详情接口只回章节列表、不带每章图片（`page_arr` 为 `None`）时，修复任务按章节补取详情，不再空转或报 `len(None)`。
+- jmcomic 的长重试日志（含 UA/headers）现在在 logger 层统一截断，任务日志里也不再整段刷屏。
+
+### Tests
+
+- 新增 `tests/manual/test_repair.py`（22 项断言）、`test_library_index.py` 增 `expect`/`missing` 断言、
+  `test_download_queue.py` 增 `/api/library/repair` 路由用例。
+- 全量 44/44 通过（37 py + 7 node）。
+
+## [1.6.0] - 2026-11-29
+
+### Summary
+
+按运行日志重新标定网络参数：图片读超时不再被 15 秒掐断，图床探测不再把「慢但活着」的线路判死，
+失败的图床会冷却并被跳过，重试之间有了退避。
+
+### Added
+
+- `hud/net.py`：`DomainHealth`（图床健康度，连续 2 次失败冷却 10 分钟、成功即清零）、`_patch_domain_choice()`（跳过冷却域名 + 重试退避）、`_backoff_seconds()`。
+- `hud/network.py`：`_seed_health()`——本次测速就超时的图床直接进入冷却。
+
+### Changed
+
+- 图片请求读超时 15 秒 → `MEDIA_TIMEOUT = 30.0`（仅 `/media/` URL，接口请求仍是 15 秒）。
+- 图床探测超时 8 秒 → 20 秒，探测并发 3 → 4。
+- 封面预览客户端超时 8 秒 → 5 秒、重试 1 次（最坏 10 秒，原来 16 秒以上）。
+
+### Fixed
+
+- 150 次超时里 114 次是 15 秒读超时：慢图床被过早放弃，单张图最慢 86 秒、图片阶段 148 秒。
+- 8 秒探测超时把 8 个图床里的 6 个判死，实际可用线路被人为压到 2 条。
+- 重试背靠背打同一批域名，限流时会连续撞墙。
+
+### Tests
+
+- `tests/manual/test_net.py` 增加图片超时、图床冷却、冷却跳过、退避四组断言（14 个 OK 行）。
+- 全量 43/43 通过（36 py + 7 node）。
+
+## [1.5.2] - 2026-11-29
+
+### Summary
+
+修复 `logs\` 日志输出异常：同一条 jmcomic 记录在会话日志里会出现两遍（jmcomic 原始格式
+`[时间] [线程]:【topic】` 与 HUD 格式各一行），重试日志单条能到 1KB；另外每次短命进程
+（测试、`python -c "import hud.core"`）都会在 `logs\` 留一个 0 字节文件。
+
+### Fixed
+
+- `hud\app.py`：无控制台时 `sys.stdout` 改为指向 `os.devnull`（原来指向会话日志，正好让
+  jmcomic 默认的 `StreamHandler(sys.stdout)` 把原始格式再写一遍）；`sys.stderr` 仍写会话日志，
+  崩溃堆栈不丢。
+- `hud\core.py`：`HudApp._install_log_handler()` 先摘掉 `jmcomic` logger 上除文件之外的
+  `StreamHandler` 并 `propagate = False`，只保留 `_JmLogHandler` + 会话文件。
+- `hud\core.py`：`_JmNoiseFilter` 增加 `MAX_MESSAGE = 400`，jmcomic 超长记录截断为前 400 字
+  并标 `…（超长已截断）`。
+- `hud\logging_setup.py`：`RotatingFileHandler(..., delay=True)`，不写日志的进程不再落 0 字节文件。
+- `tests\manual\run_all.py`：通过 `JM_HUD_LOG_FILE` 把测试会话日志定向到
+  `logs\tests-YYYYMMDD-HHMMSS.log`，不再每个用例留一个日志文件。
+
+### Tests
+
+- `tests\manual\test_logging.py` 适配 `delay=True`（先断言文件尚未创建，写一条日志后再断言存在）。
+- 全量 43 个用例通过（36 python + 7 node）。
+
+## [1.5.1] - 2026-11-29
+
+### Summary
+
+修复下载目录多套一层的问题：单章节本子的章节名与本子名相同，`Bd / {Atitle} [JM{Aid}] / Ptitle`
+会生成 `标题 [JMxxxx]/标题/`，现在单章节下载直接把图片放进本子目录（与历史下载的平铺形态一致）。
+多章节本子仍保留 `第01话` 这类章节目录。
+
+### Fixed
+
+- `_AlbumSuffixDirRule.decide_image_save_dir()`：单章节本子折叠重复的章节层；多章节不受影响。
+- 已有数据：把今天下载的 `和大肥鱼的末日生存攻略 [JM1488599]` 与
+  `[临月汉化][Dearonnus] Christmas Story` 两层目录合并成一层（19 + 45 个文件）。
+- 测试：新增 `tests\manual\test_download_paths.py`（单章折叠、多章保留、无异名折叠、无
+  `episode_list` 兜底）；`test_download_queue.py` 的任务日志改写到临时目录，不再污染
+  `logs\tasks\`；测试总数 43（36 python + 7 node）。
+
+## [1.5.0] - 2026-11-29
+
+### Summary
+
+HUD 1.5.0（上游 jmcomic 仍为 2.7.12）。下载页从「单任务槽」改为「排队队列」：
+可以连续加入多个任务，队列按顺序执行，每个任务之间留 3 秒间隔；排队中的任务可单独移除，
+运行中的任务可请求取消，也可一键清空排队项。并发上限按《部署说明》第十一节收敛为
+图片 1–8、章节 1–4，越界直接报错而不是悄悄写进 `option.yml`。
+
+### Added
+
+- 下载队列：`HudApp.queue`、`queue_snapshot()`、`_kick_queue()`、`_queue_pump()`，与定时任务
+  共用同一个任务槽，调度器在跑时队列自动等待。
+- 接口：`GET /api/download/queue`、`POST /api/download/cancel`（按 `id`）、`POST /api/download/clear`；
+  `POST /api/download` 现在返回 `task` / `position` / `queue`。
+- 事件总线新增 `queue` 事件；下载页新增队列卡片（`#queueCard` / `#queueList` / `#btnClearQueue`）。
+- 测试：`tests\manual\test_download_queue.py`（8 组：顺序执行、排队/运行中取消、清空、
+  单任务 5 个上限、并发上限、HTTP 路由）与 `test_queue_ui.js`（队列卡片渲染）；测试总数 42（35 python + 7 node）。
+
+### Changed
+
+- `start_download()` 改为入队并立即返回位次；`cancel_download(task_id=None)` 支持按任务取消。
+- `DownloadTask` 支持 `state="queued"`：排队期间不算开始时间，日志文件按需打开，`snapshot()`
+  增加 `queued_at`。
+- 并发上限：`threading.image` 1–8、`threading.photo` 1–4（`save_settings` 越界报 `ValueError`）。
+- 下载页按钮文案改为「加入队列」，并补充准则提示。
+
+### Fixed
+
+- 连续提交下载不再报「已有下载任务在运行」；每个任务之间留 3 秒间隔，避免连续请求触发风控。
+- 同一秒内连续入队时任务 id 曾互相重复（只按秒取时间戳），现在改为「时间戳 + 进程内序号」，
+  按 id 取消/移除不会再误伤别的任务。
+
+## [1.4.0] - 2026-11-29
+
+### Summary
+
+HUD 1.4.0（上游 jmcomic 仍为 2.7.12）。本次修复「签到失败」误报：移动端签到接口在成功或
+重复签到时都返回 `{"code":200,"data":[]}`，jmcomic 把空数组当 base64 解码会抛
+`TypeError: ... not 'list'`，HUD 以前据此报失败，实际当天早已签上。现在由 HUD 自己判读响应，
+并用网页端 `/ajax/user_daily_event` 的 `dateArray` 做权威核对，核对不到就网页补签、仍无法
+核实时如实显示「未核对」。同时把只存在内存 / 浏览器 localStorage 的两项界面设置改为落盘。
+
+### Added
+
+- `hud\webcheckin.py`：网页端签到核对与兜底。自动探测可用网页镜像
+  （`comic18j-kiki.com` → `18comic-mhws.cc` → …，`.hud\webcheckin.json` 缓存，`JM_HUD_HTML_DOMAINS` 可覆盖），
+  `signed_today()` 读 `dateArray` 判断今天是否已签，`sign()` 走 `/ajax/user_daily_sign` 补签；
+  为不拖慢启动，网页客户端重试压到 1 次、超时 6 秒。
+- `hud\prefs.py`：界面偏好持久化（`.hud\prefs.json`，白名单 `log_level` / `library_cover`，
+  原子写、损坏回退默认、未知键拒绝）。
+- `POST /api/prefs`；`/api/settings` 返回并接受 `library_cover`、`log_level`。
+- 测试：`tests\manual\test_prefs.py`，`test_checkin.py` 重写为 12 组场景，`test_checkin_core.py` 跟进新接口；
+  测试总数 40（34 python + 6 node）。
+
+### Changed
+
+- `hud\checkin.py` 重写：不再读 `JmApiResp.res_data`，改为自己 `get_daily` 取 `daily_id` +
+  `req_api(API_DAILY_CHK)`，按 `data` 是否为空分流；状态新增 `verified`（是否核对）与
+  `source`（`api` / `web` / `api+web`）。空 `data` + 网页确认已签 → 「已核对」；网页确认未签 → 自动网页补签；
+  移动端异常 → 网页兜底。
+- 设置页「日志级别」与「库页封面」现在都写 `.hud\prefs.json`，重启与换 WebView profile 都不丢。
+- `hud\core.py` 的 `CheckinManager` 接入 `WebCheckin`；`set_log_level()` 同时持久化偏好。
+- 账户页签到状态旁显示「已核对 / 未核对」。
+
+### Fixed
+
+- 签到「失败」误报：`TypeError: argument should be a bytes-like object or ASCII string, not 'list'`
+  不再当作签到失败，也不再反复重试。
+- `test_import_settings.py` / `test_import_route.py` 的 FakeApp / Fake 跟随 `save_settings` 新参数。
+
+## [1.3.0] - 2026-11-29
+
+### Summary
+
+HUD 1.3.0（HUD 独立版本号；上游 jmcomic 仍为 2.7.12）。本次更新优化网络传输层：
+同一线程内复用 TCP/TLS 连接、连接与读取超时拆分、关闭启动期域名服务器同步等待、
+缓存过期后后台自动重测线路、本地页面 ETag/304 与图片长缓存。
+
+### Added
+
+- `hud\net.py`：`KeepAlivePostman`（每线程一个 `curl_cffi.Session`，cookies 同步到所有活会话，
+  出错丢弃会话交给 jmcomic 重试）、`wrap_client()`（幂等包装，失败保留原客户端）、
+  `tune_postman()`（单值 timeout → `(6.0, 15.0)`）、`own_domains()`（关掉建客户端时的域名服务器同步）。
+- 启动后台测速：缓存超过 6 小时或没有可用线路时，启动 25 秒后自动跑一次（`JM_HUD_AUTO_NETWORK=0` 可关）。
+- 线路黏性排序 `_sticky_order()`：新首选线路要比当前线路快 20%（图床 25%）以上才切换。
+- 新增测试 `tests\manual\test_net.py`，测试总数 39。
+
+### Changed
+
+- `hud\core.py` 四个建客户端点统一走 `net_ext.wrap_client()`。
+- 测速并发：API 4 → 6，图床 2 → 3（仍只在缓存过期时跑一次，避免触发限流）。
+- 静态资源：`index.html`/`app.js`/`style.css` 发 `ETag` + `Cache-Control: no-cache`，支持 `If-None-Match` → 304；
+  `/api/thumb`、`/api/cover` 改为 `public, max-age=86400`；API 仍是 `no-store`。
+- `部署说明.md` 重写「十九、网络线路优化」，新增「二十七、网络传输层优化（1.3.0）」。
+
+### Fixed
+
+- 关闭 HUD 时 WebView2 提前断开连接不再打印 `ConnectionResetError` 堆栈。
+- 建客户端时同步等待 TOS 域名服务器（每个最多 15 秒）导致的启动卡顿。
+- 自动签到：JM 接口返回 `{"code":200,"data":[]}` 时上游 jmcomic 会在 base64 解码处抛 `TypeError`，
+  HUD 改为按「今天已签到」处理，不再当网络错误反复重试。
+
+## [1.2.0] - 2026-11-29
+
+### Summary
+
+HUD 1.2.0（HUD 独立版本号；上游 jmcomic 仍为 2.7.12）。本次更新给本地库加上分类系统：
+时间 / 车牌号 / 标题 / 大小 / 页数排序，TAG 分类面板与多选筛选，搜索栏 TAG 快捷入口与补全；
+内置 340 个站内常用 TAG 词表，并可用后台任务补全旧本子的元数据。
+
+### Added
+
+- 本地库分类系统：按分类（类型 / 属性 / 服装 / 行为 / 场景 / 作品 / 版本·状态 / 活动）展示 TAG，
+  可多选并按 AND 过滤，每个 TAG 带命中数量。
+- 本地库排序：时间（发布日期，缺失时回落到目录修改时间）、车牌号（JM 号）、标题、大小、页数，支持升降序。
+- 本地库筛选框：同时匹配目录名、标题、作者、车号、TAG。
+- 卡片信息：显示 JM 车号、发布日期与前 3 个 TAG（行模式前 6 个），点 TAG 直接筛选。
+- 搜索栏 TAG 支持：搜索页新增热门 TAG 快捷 chips 与 TAG 补全（datalist）；「本地」搜索命中 TAG。
+- `hud\tags.py`：340 个站内常用 TAG 的内置词表，含分类、别名归一（无码→無修正等）、
+  简繁/全半角归一与前缀建议。
+- `hud\library.py`：本地库索引（车号解析、记忆库元数据合并、排序、过滤、分类计数）。
+- 后台补 TAG：`POST /api/library/enrich`，3 并发补全旧本子的作者 / TAG / 发布日期，
+  进度以 `library_enrich` 事件推送；首次进入库页发现未补全会自动跑一次。
+- 新增测试 `tests\manual\test_tags.py`、`tests\manual\test_library_index.py`、
+  `tests\manual\test_tags_ui.js`，测试总数 38。
+
+### Changed
+
+- `/api/library` 支持 `sort` / `order` / `tag` / `q` 参数；新增 `GET /api/tags`。
+- 本地搜索结果显示标题、车号、发布日期与 TAG，并可按上述字段命中。
+- `部署说明.md` 新增「二十六、TAG 分类与本地库排序」。
+
+### Fixed
+
+- 日志目录不可写时，HUD 启动不再因 `RotatingFileHandler` 抛异常而崩溃，降级为仅控制台输出。
+- 会话日志裁剪在重复初始化时仍会执行（此前只在首次创建 handler 时裁剪）。
+- 客户端提前断开（WebView2 复用连接时常见）不再在日志里打印整段 `ConnectionResetError` 堆栈。
+
+## [1.1.0] - 2026-11-28
+
+### Summary
+
+HUD 1.1.0（HUD 独立版本号；上游 jmcomic 仍为 2.7.12）。本次更新集中完善网络线路、
+导入与本地库、记忆缓存、设置页和日志系统，并补上导入/下载目录的车号命名。
+
+### Added
+
+- 网络线路自动测速：解析 JM 分流文件，测 API 线路和图床延迟，重排域名并缓存 24 小时。
+- 网络线路手动选择：可固定 API 线路和图床，也可恢复自动测速结果。
+- 登录成功后自动签到：默认开启，同一天同一账号不重复请求，失败不影响登录；支持立即签到。
+- 导入递归扫描整棵目录树，自动识别多级本子目录；导入数量上限可在设置中调整（0 表示不限制）。
+- 导入分析进度显示，4 个并发查询，连续 4 个网络失败或 120 秒后自动中止剩余查询。
+- 导入时检测已入库本子，分析完成后可选择“跳过已入库”或“仍然导入”。
+- 导入失败的车号、原因和时间记录到 `memory\failures.json`，成功导入后自动清除。
+- 记忆文件夹：缓存搜索页、本子详情、封面、导入记录和失败记录，可在设置中开关和清空。
+- 记忆缓存上限可调：车号记录、搜索页、封面、失败记录四类上限独立设置，超限自动裁剪最旧数据。
+- 记忆后台校验（P0+P1）：详情 7 天新鲜/30 天硬过期，搜索页 15 分钟新鲜/6 小时硬过期；
+  命中旧缓存先返回，再后台刷新；404 自动删除记忆；支持搜索“强制联网”和详情“刷新详情”。
+- 本地库首次进入增加免责声明和 18 岁确认，需等待 5 秒后才能查看内容。
+- 本地库支持封面网格/行列表切换，关闭封面时按搜索结果样式排列。
+- 本地库支持“补车号”：按导入记录、详情记忆和旧导入日志匹配，给旧目录追加 ` [JM<id>]`。
+- 设置页按账号、搜索与缓存、网络与下载、本地库与系统四个模块分组，并记住上次模块。
+- 日志独立到项目根 `logs\`，每次启动生成 `hud-YYYYMMDD-HHMMSS-<pid>.log`，任务日志在 `logs\tasks\`。
+- 本地离线搜索翻译：OPUS-MT + CTranslate2，默认关闭，可在设置中开启。
+- 搜索封面预览开关：默认关闭；开启后独立的封面客户端只取小图。
+- 导入和下载的本子目录末尾自动追加 ` [JM<id>]`，默认开启，可在设置中关闭。
+
+### Changed
+
+- 封面预览默认关闭；封面请求使用独立客户端（`retry_times=1`、`timeout=8`），不再跟随主客户端 5 次重试。
+- `option.yml` 的请求超时从默认 30 秒调整为 15 秒，减少弱网等待；重试次数仍为 5。
+- 下载任务仅在本次任务内替换目录规则为 `Bd / {Atitle} [JM{Aid}] / Ptitle`，不修改用户的 `option.yml`。
+- 记忆缓存从“到期直接过期”改为“先显示旧数据、后台校验”，网络失败时继续使用旧缓存。
+- 日志不再写入 `.hud\logs\`，统一迁移到项目根 `logs\`；旧日志文件保留可查。
+- 设置页从平铺卡片改为四模块导航；各模块只刷新自己需要的状态。
+- 导入分析从逐个串行查询改为 4 并发，并复用 30 天内的详情记忆。
+- 书库旧目录补车号只做本地匹配，不批量联网，也不猜测无法识别的车号。
+
+### Fixed
+
+- 修复封面预览在弱网下被主客户端多域名重试拖到 60–120 秒的问题。
+- 修复重复下载任务、VPN 未订阅等业务错误被记录为 HTTP 500 的问题。
+- 修复 favicon 反复 404 的日志噪音。
+- 修复导入分析重复点击会并发启动多次、进度互相覆盖的问题。
+- 修复弱网下导入分析长时间卡住、无法提前结束的问题。
+- 修复记忆缓存过期后仍长期显示旧标题/标签/封面，以及本子下架后仍能打开的问题。
+- 修复旧导入目录没有车号、库中难以对应车号的问题。
+- 修复设置页部分状态在切换标签后不刷新的问题。
+
+### Removed
+
+- 移除导入候选固定 20 个的上限，改由设置中的导入上限控制。
+- 移除对 `.hud\logs\` 的新日志写入（历史文件不删除）。
+
+## [2.7.12] - 2026-11-11
+
+### Summary
+
+本次更新优化域名重试机制，优先使用成功率高的域名，包括图片请求。统一导出插件的的命名、加密和安全清理，减少歧义。命令行功能丰富。
+
+### Added
+
+- 图片下载失败时自动切换图床重试，移动端模式可自动更新可用图床。
+- `jmv` 支持一次查询多个车号、直接传入本子网址，以及用 `--json` 输出详情。
+- PDF 导出支持随机密码加密，用法与 ZIP 一致。
+- 支持通过 `python -m jmcomic` 启动命令行下载。
+
+### Changed
+
+- 下载自动优先尝试失败较少的域名，重试次数统一由 `retry_times` 控制，无需再配置 `advanced_retry` 插件。
+- ZIP、PDF 和长图默认以“[JM车号]标题”命名，整本导出使用本子信息，按章导出使用章节信息。
+- 加密配置有误或缺少依赖时，会在导出前明确提示，避免生成未加密文件。
+
+### Fixed
+
+- 优化系统代理兼容性。
+- 修复按章压缩时误删其他章节图片、覆盖文件的问题。
+- 修复图片转换格式后 PDF、长图漏页，以及导出后的原图清理问题。
+- 修复下载失败时命令行仍报告成功，以及复制配置后互相影响的问题。
+
+### Removed
+
+- 网页域名自定义统一使用 `DOMAIN_HTML_LIST = [域名]`，移除 `DOMAIN_HTML`；不配置时自动获取可用域名。
+- 移除旧域名查询方法 `get_html_domain_all_via_github`，请改用 `get_html_domain_all`。
+
+## [2.7.11] - 2026-11-04
+
+### Summary
+
+本次更新新增异步网页端客户端 `AsyncJmHtmlClient`、顶层 `auth` 登录配置与插件异步执行接口，移除外部 `commonX` 依赖，并修复 `SessionPostman` 会话状态与网页端搜索总数解析问题。
+
+### Added
+
+- 新增异步网页端客户端 `AsyncJmHtmlClient`（`async_html`），支持本子/章节详情、搜索、分类排行、收藏夹、评论、每日签到及可用网页域名自动获取。
+- 新增顶层 `auth` 登录配置（支持 `username`、`password`、`cookies` 及 `${ENV}` 环境变量占位符）与 `option.login_with_option_auth()` / `login_with_option_auth_async()` 登录接口，配套新增 [登录指南](https://jmcomic.readthedocs.io/zh-cn/latest/tutorial/17_login/)。
+- `AsyncJmcomicClient` 新增 `download_album_cover` 异步封面下载；`JmOptionPlugin` 新增 `async_invoke`（配合 `JmOption.call_all_plugin_async`），支持插件异步执行与同步插件自动线程卸载。
+
+### Changed
+
+- 移除外部 `commonX` 包依赖，核心工具与 `Postman` 实现内聚至 `jmcomic.common`。
+- 未显式配置 `client.async_impl` 时，异步客户端默认跟随 `client.impl`（`html` 对应 `async_html`，其余对应 `async_api`）。
+- 顶层下载、`favorite_folder_export` 插件及 GitHub Actions 配置统一改用 `auth` 自动登录；直接调用 `client.login()` 仅作用于当前客户端实例，不再修改全局 `option`。
+
+### Fixed
+
+- 修复 `SessionPostman`（`curl_cffi_session`、`requests-session`）更新 `cookies` 时覆盖已有会话 Cookie、`copy()` 报错及 `requests-session` 未自动注入默认请求头的问题。
+- 修复网页端搜索结果总数显示 `1000+` 时正则解析失败的问题。
+
+## [2.7.10] - 2026-10-22
+
+### Summary
+
+本次更新支持 API 客户端在 `get_album_detail` 传入章节 ID 时自动重定向至父本子，新增收藏状态不匹配时的自动回滚保护，提取每日签到判重关键字为可配置类字段并补齐简体文案，优化免分割图片下载判断，并同步禁漫 APP `2.1.12` 版本号与内置 API 域名。
+
+### Added
+
+- `JmAlbumDetail` 新增 `series_id` 字段；同步与异步 API 客户端的 `get_album_detail` 新增 `allow_redirect: bool = True` 参数，当传入多章本子的子章节 ID 时默认打印 `api.album_redirect` 提示日志并自动重定向获取所属父本子详情。
+- `JmUserClient` 与 `AsyncJmcomicClient` 新增 `DAILY_ALREADY_CHECKED_IN_KEYWORDS` 类字段，统一管理每日签到重复打卡匹配关键字，方便外部自定义扩展。
+- 同步与异步 API 客户端的 `toggle_favorite_album`、`add_favorite_album`、`delete_favorite_album` 新增 `rollback_when_mismatch: bool = True` 参数，在底层 Toggle 接口返回类型与预期不符时默认自动再次请求回滚服务端状态后再抛出异常。
+
+### Changed
+
+- 更新禁漫移动端版本号 `JmMagicConstants.APP_VERSION` 至 `2.1.12`，并同步更新内置 API 域名列表 `JmModuleConfig.DOMAIN_API_LIST`。
+- 优化 `JmOption.need_to_decode_image` 判断逻辑：当图片分割数计算结果为 `0`（无需拼接还原）时直接返回 `False`，避免无效解码开销。
+
+### Fixed
+
+- 修复移动端 `daily_checkin` 在服务端返回简体中文 `"今天已经签到过了"` 以及网页端返回 `{"error": "finished"}` 时未能识别为重复签到（`CODE_ALREADY_CHECKED_IN`）而误抛异常的问题。
+- 修复移动端对已收藏本子调用 `add_favorite_album`（或对未收藏本子调用 `delete_favorite_album`）时，底层 Toggle 接口直接翻转服务端收藏状态且未回滚的问题。
+
+## [2.7.9] - 2026-10-13
+
+### Summary
+
+本次更新支持基于 `DownloadControl` 的协作式取消下载与多层级共享 Runtime 调度，重构批量下载结果为保序检索集合，降低默认图片并发配置，并优化多任务进度界面。
+
+### Added
+
+- 新增 `JmTempRuntime`、`JmSyncRuntime` 与 `JmAsyncRuntime`；裸同步 Downloader 的局部调度使用临时单池 Runtime，顶层同步 API 或自定义同步调度可复用 `album/photo/image` 三层线程池，异步下载可复用 `decode` 线程池。
+- 新增 `DownloadControl` 和 `DownloadCancelledException`，支持通过任务上下文协作式取消同步与异步下载；`DownloadCancelledException` 支持通过 `completed_results` 与 `unfinished_ids` 读取批量取消时的已完成成果与未完成 ID。
+- `BatchResult` 重构为独立类，保持输入 FIFO 原序并支持车号检索与下标访问，不再继承 `set`。
+- `DownloadResult` 新增 `album` 和 `photo` 快捷实体访问属性。
+- 新增 `JTC` (Jm Task Context) 门面类，统一提供上下文、Runtime、Option 及取消控制器的快捷读取方法。
+- `jmcomic --dry-run` 使用随机模拟任务预览多任务进度和重试日志，不请求网络、不下载图片、不写日志文件，也不加载 `--option` 配置；不能与 `--no-progress` 同用。
+
+### Changed
+
+- 默认图片层下载并发配置 `download.threading.image` 从 30 调整为 20。
+- 下载调度统一使用标准库 Executor；顶层 API 和裸同步 Downloader 的临时调度显式关闭自己创建的 Runtime，`jm_task_context` 只传播字段；外部 Runtime 和 Executor 仍由调用方关闭。
+- 顶层下载会把 Runtime 和 Option 作为公开字段直接放入任务上下文；Runtime 不依赖 Context 或 Option，未配置的层级由实际调用点传入默认 worker 数。
+
+### Fixed
+
+- 同步和异步下载器共用一个动态进度界面与日志区，已结束任务保留到最后一个活动下载器退出，再统一关闭界面。
+- 界面启动或渲染失败时清理注册状态；界面退出失败时仍执行下载器资源释放，避免影响后续下载。
+
+
+## [2.7.8] - 2026-10-07
+
+### Summary
+
+本次更新修复禁漫 API 响应携带 UTF-8 BOM 导致 JSON 解析与校验失败的问题（#585），并兼容空下载场景下的 GitHub Actions 工作流。
+
+### Fixed
+
+- **API 响应 UTF-8 BOM 兼容与校验统一**：在 `JmcomicText.try_parse_json_object` 中增加对 UTF-8 BOM 字符（`\ufeff`）的过滤剥离，并在同步/异步客户端中统一使用该方法进行 API 响应合法性校验，彻底解决因 BOM 导致客户端误判为非 JSON 响应并反复重试耗尽的问题（[#585](https://github.com/hect0x7/JMComic-Crawler-Python/issues/585)）。
+- **下载 Actions 工作流空目录保护**：在 `download.yml` 与 `download_dispatch.yml` 中增加对 `$JM_DOWNLOAD_DIR` 是否存在及是否非空的判断；在无本子下载时跳过压缩和构件上传，避免目录不存在导致工作流异常中断。
+
+## [2.7.7] - 2026-09-12
+
+### Summary
+
+本次更新新增签到及打卡日历接口，为本子详情增加收藏与点赞状态，修复 HTML 登录结果校验。引入插件依赖声明、依赖策略，并完善收藏夹导出插件的失败重试与汇总提示，新增
+Calibre metadata 插件。
+
+### Added
+
+#### 每日签到
+
+| 功能                          | 说明                                                                                                                                                |
+|:------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------|
+| `get_daily` / `daily_checkin` | HTML/API 客户端支持获取每日签到信息与打卡日历、执行每日签到，未提供 `daily_id` 时自动获取。 |
+| `JmDailyCheckinResp`          | 双端统一返回标准打卡状态（`code=0` 签到成功，`code=1` 今日重复打卡，透传服务端 `msg`），其余失败直接抛异常。                                        |
+
+#### 实体字段
+
+| 字段                        | 说明                                                        |
+|:----------------------------|:------------------------------------------------------------|
+| `JmAlbumDetail.is_favorite` | `bool`，HTML 网页端与 API 移动端双端识别本子收藏状态。      |
+| `JmAlbumDetail.liked`       | `bool`，HTML 网页端与 API 移动端双端识别本子点赞/喜欢状态。 |
+
+#### 插件系统
+
+| 功能                         | 说明                                                                                                                                                                                                       |
+|:-----------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `plugin_dependencies` 声明   | 插件基类新增 `plugin_dependencies` 类属性声明运行时依赖，并提供 `required_dependencies_for(kwargs)` 钩子按配置动态扩展（如 `zip` 按加密方式追加 `pyzipper`/`py7zr`，`img2pdf` 启用加密时追加 `pikepdf`）。 |
+| `dependencies_strategy` 配置 | 新增 `plugins.dependencies_strategy`，支持三种策略：`failed-fast`（默认，缺失即报错并给出安装指引）、`auto-install`（自动 pip 安装）、`ignore-only-log`（仅警告不阻断）。                                  |
+| `[plugins]` extras           | `pyproject.toml` 新增 extras，`pip install jmcomic[plugins]` 一次性安装全部插件可选依赖（`img2pdf`、`pikepdf`、`psutil`、`py7zr`、`pyzipper`、`rich`、`browser_cookie3`）。                                |
+| 已有插件依赖补齐             | 为 `usage_log`、`download_progress`、`auto_set_browser_cookies` 等已有插件补齐 `plugin_dependencies` 声明。                                                                                                |
+| `calibre_metadata` 插件      | 在 `after_album` 阶段生成 Calibre 可识别的 `metadata.opf`，支持 `include_cover` 下载封面、`fields` 自定义元数据；OPF 生成由 `jmcomic-calibre` 提供。impl by [@yifenliwu](https://github.com/yifenliwu)。   |
+
+### Changed
+
+| 变更点                                           | 说明                                                                                                                       |
+|:-------------------------------------------------|:---------------------------------------------------------------------------------------------------------------------------|
+| `zip` 插件 `encrypt` 校验                        | 新增参数类型校验，非法标量（如 `encrypt: enabled`）在初始化阶段即拦截并给出清晰报错，不再等到运行时抛出 `AttributeError`。 |
+| HTML 登录接口返回值更新                          | `POST /login` 密码错误时 HTTP 200 误判为成功，增加 `status == 1` 严格校验并提取错误信息。                                  |
+| API `page_count` / `pub_date` 字段适配最新返回值 | `page_count` 正确映射为全本总图片数（`total_photos`），`pub_date` 格式化为发布日期。                                       |
+| `PhotoConcurrentFetcherProxy` 代理委托           | 补齐 `__getattr__` 委托，修复底层客户端方法丢失的问题。                                                                    |
+
+## [2.7.6] - 2026-09-09
+
+### Summary
+
+本次更新支持 API 与 HTML 客户端的添加与取消收藏功能，新增收藏夹列表专用排序常量，并同步禁漫 APP 2.1.6 移动端版本号。
+
+### Added
+- 新增 `delete_favorite_album` 接口，支持 HTML 网页端、API 移动端及异步客户端取消漫画收藏。
+- 新增收藏夹专用排序常量 `JmMagicConstants.ORDER_FF_FAVORITE_TIME`（按收藏时间排序）与 `JmMagicConstants.ORDER_FF_UPDATE_TIME`（按更新时间排序），并作为收藏夹接口默认参数。
+- API 客户端内部新增 `toggle_favorite_album` 复用方法，并在 `add_favorite_album` 与 `delete_favorite_album` 中增加操作类型强校验，防止底层 Toggle 接口误操作。
+
+### Changed
+- 更新禁漫移动端版本号至 `2.1.6`。
+
+## [2.7.5] - 2026-08-25
+
+### Summary
+
+本次更新修复网页端收藏夹总数误解析，并同步禁漫 APP 2.1.2 的移动端版本号。
+
+### Fixed
+- 修复收藏夹页面改版后，总数正则优先命中 CSS 尺寸、导致 `JmHtmlClient.favorite_folder().total` 错误返回 `50` 的问题。
+
+### Changed
+- 更新禁漫移动端版本号至 `2.1.2`。
+- `RequestRetryAllFailException` 现在会保留并输出各域名、各次重试的原始异常，便于定位真实失败原因。
+
+## [2.7.4] - 2026-08-09
+
+### Summary
+
+本次更新让同步和异步下载进度更直观、下载结果更易处理，还可以分页浏览全站评论并直接获取当前页码。
+
+### Added
+- 新增 `download_progress` 插件：`jmcomic` 命令安装 `rich` 后默认启用，可通过 `--no-progress` 关闭自动启用；同步和异步下载在交互终端中默认展示最近 6 条日志，并在下方显示彩色的本子、章节两级进度；支持通过 `log_file` 和 `terminal_log_lines` 自定义日志文件与终端日志行数；IDE 运行面板等不支持动态界面的环境只在结束后输出汇总；完整日志写入文件且不再重复输出 `INFO` 字段。
+
+![download_progress 插件效果](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/v2.7.4/assets/docs/sources/images/download_progress_terminal.png)
+
+- 新增下载清单 `DownloadManifest`，聚合一次顶层下载产生的图片路径和导出文件。
+- `DownloadResult` 新增 `manifest` 和 `duration` 属性，同时保持原有二元组解包兼容性。
+- 新增获取全站评论分页及生成器 API，支持 HTML、API 和异步 API 客户端。
+- 搜索、分类、收藏夹和评论分页结果新增 `page_number` 字段，可直接获取当前页码。
+- GitHub Actions 下载支持压缩图片，减少最终压缩包体积。
+
+### Changed
+- `JmDownloader.use()` 和 `JmAsyncDownloader.use()` 现在会记录替换前后的 Downloader class，异步下载 API 也会使用已替换的默认异步 Downloader。
+- 同步与异步下载流程统一记录成功下载及缓存命中的图片，并使用图片插件处理后的最终保存路径。
+- `result.duration` 记录从调用下载 API 到返回所用的总时间；本子、章节和图片实体分别记录各自的下载耗时。
+- Feature 根据当前 `TaskContext` 判断顶层下载类型，不再需要额外传入 `feature_from`。
+- ZIP、PDF 和长图插件产物按文件后缀登记到下载清单。
+- 详情缓存返回独立干净副本，避免下载路径、耗时等状态污染后续缓存结果。
+- `JmAlbumComment` 新增可读的字符串输出，支持直接打印评论。
+- 完善 HTML 评论解析，补齐全站评论中的本子 ID 和用户 ID。
+- 全站评论生成器分别使用 API 总页数和 HTML 重复页判断结束，避免两类响应混用同一停止条件。
+- 使用 `--no-progress` 但 Option 已配置 `download_progress` 时，在固定启动面板中显示冲突提醒。
+- GitHub Release 改为从对应版本的 `CHANGELOG.md` 生成发布说明，并支持手动触发发布流程。
+- 重写下载返回值与异步下载文档，统一使用同时兼容 GitHub 和 MkDocs 的提示及折叠语法。
+- 综合插件示例并入插件教程，移除使用价值较低的“模块自定义”教程，并将日志接管方式迁移到日志教程。
+
+### Removed
+- 按照弃用计划移除 `jmcomic.cl` 兼容模块，请使用 `jmcomic.cli`。
+
+## [2.7.3] - 2026-08-03
+
+### Added
+- 新增获取本子评论的 API。
+- 新增任务上下文，可按任务维度标记、传播和收集日志。
+
+### Changed
+- 精简下载 API 参数。
+- 兼容 `jm-view-server` 项目改名。
+- 完善任务日志及下载 API 使用文档。
+
+## [2.7.2] - 2026-07-16
+
+### Added
+- 异步 API 新增 `categories_filter_gen`。
+
+### Changed
+- 更新 JM 内置域名。
+- 完善异步 API、测试和异步使用文档。
+
+### Removed
+- 移除已经失效的 GitHub 域名抓取实现。
+
+## [2.7.1] - 2026-07-04
+
+### Changed
+- 优化异步请求的重试配置。
+- 调整批量下载返回值类型。
+- `IndexedEntity` 继承 `Sequence`，支持标准切片协议。
+- 更新 README 导览图。
+
+## [2.7.0] - 2026-06-15
+
+### Added
+- 新增完整的异步 Client、Downloader 和下载 API。
+- HTML 正则解析失败时自动保存网页内容，方便定位解析问题。
+- 新增同步与异步下载性能 Benchmark。
+
+### Changed
+- 补充异步 API 相关文档并优化既有文档。

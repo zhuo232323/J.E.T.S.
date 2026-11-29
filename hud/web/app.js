@@ -1,0 +1,4173 @@
+'use strict';
+
+/* ---------------------------------------------------------------- 基础 */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const state = {
+  status: null,
+  lastSeq: 0,
+  lastSearch: null,
+  detailId: null,
+  library: [],
+  libraryBase: '',
+  libraryStats: null,
+  libFilter: { q: '', tags: [], sort: 'time', order: 'desc', tagsOpen: false },
+  tagBook: { catalog: [], categories: [], popular: [], extra: [], categoryOf: {} },
+  tagNames: {},
+  tagKeys: {},
+  enrichProgress: null,
+  autoEnriched: false,
+  queue: [],
+  libraryCover: (() => {
+    try { return localStorage.getItem('jmhud.libraryCover') !== '0'; }
+    catch (e) { return true; }
+  })(),
+  settingsGroup: (() => {
+    try {
+      const value = localStorage.getItem('jmhud.settingsGroup');
+      return ['account', 'search', 'network', 'system'].includes(value) ? value : 'account';
+    } catch (e) { return 'account'; }
+  })(),
+  selected: new Set(),
+  adultConfirmed: false,
+  libraryGateStarted: false,
+  libraryGateLeft: 5,
+  libraryGateTimer: null,
+  picked: new Set(),
+  task: null,
+  compact: false,
+  reader: { rel: null, album: null, pages: [], mode: 'scroll' },
+  lastTaskState: null,
+  logFilter: 'info',
+  diagText: '',
+  importItems: [],
+  importScanning: false,
+  vpn: null,
+  vpnGroups: [],
+  vpnNodeMode: '',
+  vpnNodeSearch: '',
+  vpnNodeSort: 'delay',
+  vpnBestBusy: false,
+  vpnBestNotice: { text: '', at: 0 },
+  vpnDiagBusy: false,
+  vpnDiagText: '',
+  vpnBackups: [],
+  vpnBackupMax: 0,
+  vpnBackupsLoaded: false,
+  vpnBackupsLoading: false,
+  vpnBackupRetryAt: 0,
+  vpnAutostartBusy: false,
+  vpnWintunBusy: false,
+  vpnPasteBusy: false,
+  vpnAutoBusy: false,
+  vpnRestoreBusy: false,
+  vpnLogLoading: false,
+  vpnDiagnoseRetryAt: 0,
+  schedule: null,
+  account: null,
+  memory: null,
+  cover: null,
+  network: null,
+  networkBusy: false,
+  translate: null,
+  translated: new Map(),
+  translateBusy: false,
+  coverObserver: null,
+};
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function enc(value) {
+  return encodeURIComponent(String(value == null ? '' : value));
+}
+
+async function api(path, body, method, timeoutMs) {
+  const options = { method: method || (body === undefined ? 'GET' : 'POST'), headers: {} };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 180000);
+  try {
+    const response = await fetch(path, Object.assign(options, { signal: controller.signal }));
+    let data;
+    try {
+      data = await response.json();
+    } catch (e) {
+      throw new Error('后端返回异常（HTTP ' + response.status + '）');
+    }
+    if (!response.ok || data.ok === false) {
+      throw new Error(data.error || ('HTTP ' + response.status));
+    }
+    return data;
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('请求超时（网络太慢，建议先挂代理）');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function toast(message, kind) {
+  const box = document.createElement('div');
+  box.className = 'toast ' + (kind || '');
+  box.textContent = message;
+  $('#toasts').appendChild(box);
+  setTimeout(() => {
+    box.style.opacity = '0';
+    box.style.transition = 'opacity .25s';
+    setTimeout(() => box.remove(), 260);
+  }, 3600);
+}
+
+const LOG_RANK = { debug: 0, info: 1, warning: 2, error: 3 };
+
+function appendLog(text, level, source, timeOverride) {
+  const logs = $('#logs');
+  const line = document.createElement('div');
+  level = String(level || 'info').toLowerCase();
+  if (!(level in LOG_RANK)) level = 'info';
+  line.className = 'line ' + level;
+  line.dataset.level = level;
+  const time = timeOverride || new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  line.innerHTML = '<span class="time">' + esc(time) + '</span>';
+  if (source) {
+    const tag = document.createElement('span');
+    tag.className = 'src';
+    tag.textContent = '[' + source + ']';
+    line.appendChild(tag);
+  }
+  line.appendChild(document.createTextNode(String(text)));
+  line.hidden = LOG_RANK[level] < LOG_RANK[state.logFilter || 'info'];
+  logs.appendChild(line);
+  while (logs.children.length > 500) logs.removeChild(logs.firstChild);
+  updateLogCount();
+  const nearBottom = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 80;
+  if (nearBottom) logs.scrollTop = logs.scrollHeight;
+}
+
+function updateLogCount() {
+  const badge = $('#logCount');
+  if (!badge) return;
+  badge.textContent = String($$('#logs .line').filter((line) => !line.hidden).length);
+}
+
+function applyLogFilter() {
+  const threshold = LOG_RANK[state.logFilter || 'info'];
+  $$('#logs .line').forEach((line) => {
+    line.hidden = (LOG_RANK[line.dataset.level || 'info'] || 0) < threshold;
+  });
+  updateLogCount();
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板', 'ok');
+  } catch (e) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand('copy');
+      toast('已复制到剪贴板', 'ok');
+    } catch (err) {
+      toast('复制失败：' + err.message, 'err');
+    }
+    area.remove();
+  }
+}
+
+/* ---------------------------------------------------------------- Tab / 窗口 */
+
+function switchTab(name) {
+  $$('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
+  $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + name));
+  if (name === 'library') enterLibrary();
+  if (name === 'download') refreshQueue();
+  if (name === 'schedule') loadSchedule(true);
+  if (name === 'settings') switchSettingsGroup(state.settingsGroup);
+  if (name === 'proxy') refreshProxyStatus();
+  if (name === 'vpn') refreshVpn(true);
+}
+
+/* 设置页按模块分组，避免所有面板同时铺开；每个模块只刷新自己的状态。 */
+const SETTINGS_MODULES = {
+  account: { hint: '登录、自动签到与账号状态' },
+  search: { hint: '搜索翻译、封面预览与记忆缓存' },
+  network: { hint: '线路测速、下载并发与导入上限' },
+  system: { hint: '本地库显示、运行信息与日志诊断' },
+};
+
+function refreshSettingsModule(name) {
+  if (name === 'account') { loadAccount(true); return; }
+  if (name === 'search') { loadTranslate(true); loadCoverSettings(true); loadMemory(true); return; }
+  if (name === 'network') { loadNetwork(true); return; }
+  if (name === 'system') { loadSettings(); refreshStatus(); }
+}
+
+function switchSettingsGroup(name, options) {
+  const group = SETTINGS_MODULES[name] ? name : 'account';
+  state.settingsGroup = group;
+  $$('#settingsNav .settings-nav-item').forEach((item) =>
+    item.classList.toggle('active', item.dataset.settingsGroup === group));
+  $$('#tab-settings .settings-group').forEach((item) =>
+    item.classList.toggle('active', item.dataset.settingsGroup === group));
+  const hint = $('#settingsNavHint');
+  if (hint) hint.textContent = SETTINGS_MODULES[group].hint;
+  try { localStorage.setItem('jmhud.settingsGroup', group); } catch (e) { /* ignore */ }
+  if (!options || options.refresh !== false) refreshSettingsModule(group);
+}
+
+async function windowAction(action) {
+  const map = { min: 'minimize', close: 'close', top: 'toggle_top', compact: 'set_compact' };
+  const payload = { action: map[action] || action };
+  if (action === 'compact') payload.value = !state.compact;
+  try {
+    const result = await api('/api/window', payload);
+    if (action === 'compact' && result.ok) {
+      state.compact = !!result.compact;
+      $('#app').classList.toggle('compact', state.compact);
+    }
+    if (action === 'top' && result.ok) toast(result.on_top ? '已置顶' : '取消置顶');
+  } catch (e) {
+    if (action !== 'close') toast('窗口操作失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- 状态 */
+
+function renderStatus(status) {
+  state.status = status;
+  $('#brandVersion').textContent = 'v' + (status.version || '');
+  const net = status.net_mode || {};
+  const hasProxy = status.effective_proxies && Object.keys(status.effective_proxies).length;
+  const kind = net.mode || (hasProxy ? 'proxy' : 'direct');
+  const pill = $('#statusPill');
+  pill.className = 'pill ' + (kind === 'direct' ? 'online' : 'proxy') + (net.warn ? ' warn' : '');
+  pill.textContent = net.label || (kind === 'direct' ? '直连' : '代理');
+  pill.title = net.detail || (kind === 'direct' ? '未使用代理' : JSON.stringify(status.effective_proxies || {}));
+
+  const about = [
+    ['HUD 版本', status.version],
+    ['jmcomic', status.jmcomic],
+    ['源码', status.source],
+    ['配置文件', status.option],
+    ['下载目录', status.base_dir],
+    ['客户端', status.impl],
+    ['并发', (status.threads || []).join(' / ')],
+    ['日志级别', status.log_level],
+    ['本次日志', status.log_file],
+  ];
+  $('#aboutKv').innerHTML = about.map(([key, value]) =>
+    '<div><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>').join('');
+
+  if (status.task) updateTask(status.task);
+}
+
+async function refreshStatus() {
+  try {
+    const status = await api('/api/status');
+    renderStatus(status);
+  } catch (e) { /* 服务可能正在重启 */ }
+}
+
+/* ---------------------------------------------------------------- 搜索 */
+
+function setSearchMeta(text) {
+  $('#searchMeta').textContent = text;
+}
+
+async function doSearch(force = false) {
+  const query = $('#q').value.trim();
+  if (!query) {
+    setSearchMeta('先输入关键词，或者点上面的榜单。');
+    return;
+  }
+  const page = force && state.lastSearch && state.lastSearch.mode === 'online'
+    ? state.lastSearch.page : 1;
+  state.picked.clear();
+  state.translated.clear();
+  switchTab('search');
+  $$('.chip').forEach((chip) => chip.classList.remove('active'));
+  setSearchMeta(force ? '强制联网搜索中…' : '搜索中…');
+  $('#searchResults').innerHTML = '';
+  try {
+    const result = await api('/api/search', {
+      query,
+      type: $('#searchType').value,
+      order: $('#order').value,
+      page,
+      force: !!force,
+    });
+    state.lastSearch = {
+      mode: 'online',
+      query,
+      page,
+      type: $('#searchType').value,
+      order: $('#order').value,
+      key: (result.data && result.data.memory_key) || '',
+      data: result.data,
+    };
+    renderOnline();
+    if (force) toast('已强制联网刷新');
+  } catch (e) {
+    setSearchMeta('搜索失败：' + e.message);
+    toast('搜索失败：' + e.message, 'err');
+  }
+}
+
+async function doLocalSearch() {
+  const query = $('#q').value.trim();
+  state.picked.clear();
+  switchTab('search');
+  setSearchMeta('检索本地…');
+  $('#searchResults').innerHTML = '';
+  try {
+    const result = await api('/api/local', { query });
+    state.lastSearch = { mode: 'local', query, data: result.data };
+    renderLocal();
+  } catch (e) {
+    toast('本地检索失败：' + e.message, 'err');
+  }
+}
+
+async function doRanking(kind) {
+  switchTab('search');
+  state.picked.clear();
+  state.translated.clear();
+  $$('.chip').forEach((chip) => chip.classList.remove('active'));
+  const active = $$('.chip').find((chip) => chip.dataset.rank === kind);
+  if (active) active.classList.add('active');
+  setSearchMeta('加载榜单…');
+  $('#searchResults').innerHTML = '';
+  const payload = kind === 'latest'
+    ? { time: 'a', order: 'mr', page: 1 }
+    : { time: kind, order: 'mv', page: 1 };
+  try {
+    const result = await api('/api/ranking', payload);
+    state.lastSearch = { mode: 'online', query: '排行榜', page: 1, data: result.data, ranking: kind };
+    renderOnline();
+  } catch (e) {
+    toast('榜单加载失败：' + e.message, 'err');
+  }
+}
+
+async function gotoPage(page) {
+  const search = state.lastSearch;
+  if (!search || search.mode !== 'online' || page < 1) return;
+  const pages = search.data.page_count || 1;
+  if (page > pages) return;
+  setSearchMeta('翻页中…');
+  try {
+    const result = search.ranking
+      ? await api('/api/ranking', {
+          time: search.ranking === 'latest' ? 'a' : search.ranking,
+          order: search.ranking === 'latest' ? 'mr' : 'mv',
+          page,
+        })
+      : await api('/api/search', {
+          query: search.query,
+          type: $('#searchType').value,
+          order: $('#order').value,
+          page,
+        });
+    search.page = page;
+    search.data = result.data;
+    search.key = (result.data && result.data.memory_key) || search.key || '';
+    renderOnline();
+  } catch (e) {
+    toast('翻页失败：' + e.message, 'err');
+  }
+}
+
+function renderOnline() {
+  const search = state.lastSearch;
+  if (!search) return;
+  const data = search.data;
+  const typeLabel = { site: '站内', work: '作品', author: '作者', tag: '标签', actor: '角色' }[data.type] || '站内';
+  const cacheText = data.stale
+    ? '　· 显示缓存，正在后台校验…'
+    : (data.memory_hit ? '　· 来自记忆缓存' : '');
+  setSearchMeta((search.ranking ? '排行榜 · ' + data.title + ' · ' : typeLabel + ' · ') +
+    '共 ' + data.total + ' 条 / ' + data.page_count + ' 页' + cacheText);
+
+  const items = data.items || [];
+  const coverEnabled = !!(state.cover && state.cover.enabled);
+  if (!items.length) {
+    $('#searchPickbar').hidden = true;
+    $('#searchResults').innerHTML = '<div class="empty">没有结果，换个关键词或翻页试试。</div>';
+    $('#pager').innerHTML = '';
+    observeCovers();
+    return;
+  }
+  $('#searchPickbar').hidden = false;
+  $('#searchResults').innerHTML = items.map((item) => {
+    const sub = [];
+    if (item.author) sub.push('作者：' + item.author);
+    if (item.category) sub.push(item.category);
+    if (item.tags && item.tags.length) sub.push(item.tags.slice(0, 4).join(' / '));
+    const picked = state.picked.has(String(item.id));
+    const inLib = !!item.in_library;
+    return '<div class="result" data-id="' + esc(item.id) + '">' +
+      '<label class="pick" title="选中后可批量下载"><input type="checkbox" data-pick="' + esc(item.id) + '"' + (picked ? ' checked' : '') + '></label>' +
+      (coverEnabled ? '<div class="cover"><img data-src="/api/cover?id=' + enc(item.id) + '" alt="" loading="lazy" decoding="async"></div>' : '') +
+      '<div class="idx">' + item.index + '</div>' +
+      '<div class="body">' +
+        '<div class="title">' + esc(item.title) + '</div>' +
+        '<div class="sub"><span class="aid">JM' + esc(item.id) + '</span>' +
+          (inLib ? '<span class="badge inlib" title="本地库已有：' + esc(item.library_rel || '') + '">已入库</span>' : '') +
+          esc(sub.join('　')) + '</div>' +
+      '</div>' +
+      '<div class="ops">' +
+        '<button class="mini" data-act="detail">详情</button>' +
+        '<button class="mini accent" data-act="download"' +
+          (inLib ? ' title="本地库已有这本，重新下载会补齐缺页并覆盖同名文件"' : '') + '>' +
+          (inLib ? '重新下载' : '下载') + '</button>' +
+      '</div></div>';
+  }).join('');
+  updateSearchPicked();
+  observeCovers();
+  translateResults();
+
+  const page = search.page;
+  const pages = data.page_count || 1;
+  $('#pager').innerHTML = pages > 1
+    ? '<button class="btn ghost" data-page="' + (page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+      '<span class="meta" style="margin:0">' + page + ' / ' + pages + '</span>' +
+      '<button class="btn ghost" data-page="' + (page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>下一页</button>'
+    : '';
+}
+
+function loadCover(img) {
+  const src = img.dataset.src;
+  if (!src) return;
+  img.removeAttribute('data-src');
+  img.src = src;
+}
+
+function observeCovers() {
+  if (state.coverObserver) {
+    state.coverObserver.disconnect();
+    state.coverObserver = null;
+  }
+  const images = $$('#searchResults .cover img[data-src]');
+  if (!images.length) return;
+  if (!('IntersectionObserver' in window)) {
+    images.forEach(loadCover);
+    return;
+  }
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      observer.unobserve(entry.target);
+      loadCover(entry.target);
+    });
+  }, { rootMargin: '320px 0px' });
+  state.coverObserver = observer;
+  images.forEach((img) => observer.observe(img));
+}
+
+function renderLocal() {
+  const data = state.lastSearch.data;
+  $('#searchPickbar').hidden = true;
+  setSearchMeta('本地 · ' + data.base_dir + ' · 匹配 ' + data.count + ' 个目录');
+  if (!data.items.length) {
+    $('#searchResults').innerHTML = '<div class="empty">没有匹配的本地目录。</div>';
+    $('#pager').innerHTML = '';
+    observeCovers();
+    return;
+  }
+  $('#searchResults').innerHTML = data.items.map((item, index) => {
+    const badges = [];
+    if (item.id) badges.push('<span class="badge id">JM' + esc(item.id) + '</span>');
+    if (item.pub_date) badges.push('<span class="badge dim">' + esc(item.pub_date) + '</span>');
+    (item.tags || []).slice(0, 5).forEach((name) =>
+      badges.push('<span class="badge tag">' + esc(name) + '</span>'));
+    return '<div class="result" data-rel="' + esc(item.rel) + '">' +
+      '<div class="idx">' + (index + 1) + '</div>' +
+      '<div class="body">' +
+        '<div class="title">' + esc(item.title || item.rel) + '</div>' +
+        '<div class="sub">' + esc(item.rel) + ' · ' + item.image_count + ' 张 / ' + esc(item.size_human) + '</div>' +
+        (badges.length ? '<div class="badges">' + badges.join('') + '</div>' : '') +
+      '</div>' +
+      '<div class="ops">' +
+        '<button class="mini" data-act="open">打开</button>' +
+        '<button class="mini accent" data-act="read">阅读</button>' +
+      '</div></div>';
+  }).join('');
+  observeCovers();
+  $('#pager').innerHTML = '';
+}
+
+function updateSearchPicked() {
+  const count = state.picked.size;
+  const over = count > 5;
+  $('#searchPicked').textContent = '已选 ' + count + (over ? '（一次最多 5 本）' : ' 本');
+  $('#btnDownloadPicked').disabled = count === 0 || over;
+  $('#btnSearchClear').disabled = count === 0;
+  const search = state.lastSearch;
+  const items = (search && search.mode === 'online' && search.data && search.data.items) || [];
+  const ids = items.map((item) => String(item.id));
+  const all = ids.length > 0 && ids.every((id) => state.picked.has(id));
+  const some = ids.some((id) => state.picked.has(id));
+  const box = $('#searchSelectAll');
+  box.checked = all;
+  box.indeterminate = !all && some;
+}
+
+function clearPicked() {
+  state.picked.clear();
+  $$('#searchResults input[data-pick]').forEach((input) => { input.checked = false; });
+  updateSearchPicked();
+}
+
+function toggleSelectAll() {
+  const search = state.lastSearch;
+  const items = (search && search.mode === 'online' && search.data && search.data.items) || [];
+  const checked = $('#searchSelectAll').checked;
+  items.forEach((item) => {
+    const id = String(item.id);
+    if (checked) state.picked.add(id);
+    else state.picked.delete(id);
+  });
+  $$('#searchResults input[data-pick]').forEach((input) => { input.checked = checked; });
+  updateSearchPicked();
+}
+
+async function downloadPicked() {
+  const ids = Array.from(state.picked);
+  if (!ids.length) return;
+  if (ids.length > 5) {
+    toast('一次最多下载 5 本，请分两批或使用定时任务', 'err');
+    return;
+  }
+  $('#downloadIds').value = ids.join(' ');
+  clearPicked();
+  await startDownload();
+}
+
+/* ---------------------------------------------------------------- 详情 */
+function openModal(html) {
+  $('#modalContent').innerHTML = html;
+  $('#modal').classList.remove('hidden');
+}
+
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  $('#modalContent').innerHTML = '';
+  state.detailId = null;
+}
+
+function albumModalHtml(album) {
+  const tags = (album.tags || []).map((tag) => '<i>' + esc(tag) + '</i>').join('');
+  const cacheHint = album.stale
+    ? '<div class="meta">显示缓存，正在后台校验…</div>'
+    : (album.memory_hit ? '<div class="meta">来自记忆缓存</div>' : '');
+  return (
+    '<h2>' + esc(album.title) + '</h2>' +
+    '<div class="modal-sub">JM' + esc(album.id) + '　' + esc(album.author || '') + '</div>' +
+    cacheHint +
+    '<div class="tags">' + tags + '</div>' +
+    '<div class="detail-row"><span>页数</span><b>' + album.pages + '</b></div>' +
+    '<div class="detail-row"><span>章节</span><b>' + album.episodes + '</b></div>' +
+    '<div class="detail-row"><span>发布</span><b>' + esc(album.pub_date) + '</b></div>' +
+    '<div class="detail-row"><span>观看</span><b>' + esc(album.views) + '　喜欢 ' + esc(album.likes) + '</b></div>' +
+    (album.works && album.works.length ? '<div class="detail-row"><span>作品</span><b>' + esc(album.works.join('、')) + '</b></div>' : '') +
+    (album.actors && album.actors.length ? '<div class="detail-row"><span>角色</span><b>' + esc(album.actors.join('、')) + '</b></div>' : '') +
+    '<div class="modal-actions">' +
+      '<button class="btn ghost" onclick="refreshAlbumDetail(\'' + esc(album.id) + '\')">刷新详情</button>' +
+      '<button class="btn ghost" onclick="closeModal()">关闭</button>' +
+      '<button class="btn primary" onclick="downloadAlbum(\'' + esc(album.id) + '\')"' +
+        (album.in_library ? ' title="本地库已有这本，重新下载会补齐缺页并覆盖同名文件"' : '') + '>' +
+        (album.in_library ? '重新下载' : '下载') + '</button>' +
+    '</div>'
+  );
+}
+
+function renderAlbumDetail(album) {
+  state.detailId = String(album.id || '');
+  openModal(albumModalHtml(album));
+}
+
+async function showAlbumDetail(albumId, force = false) {
+  openModal('<div class="empty">' + (force ? '强制联网刷新…' : '加载详情…') + '</div>');
+  try {
+    const result = await api('/api/album', { id: albumId, force: !!force });
+    renderAlbumDetail(result.data);
+  } catch (e) {
+    state.detailId = String(albumId || '');
+    openModal('<div class="empty">加载失败：' + esc(e.message) + '</div>');
+  }
+}
+
+function refreshAlbumDetail(albumId) {
+  showAlbumDetail(albumId, true);
+}
+
+/* ---------------------------------------------------------------- 下载 */
+
+async function downloadAlbum(albumId) {
+  closeModal();
+  const input = $('#downloadIds');
+  const ids = String(albumId || '').trim();
+  if (!ids) return;
+  input.value = ids;
+  await startDownload();
+}
+
+async function startDownload() {
+  const ids = $('#downloadIds').value.trim();
+  if (!ids) {
+    toast('请输入车号', 'err');
+    return;
+  }
+  try {
+    const result = await api('/api/download', { ids });
+    $('#downloadIds').value = '';
+    if (result.queue) updateQueue(result.queue);
+    const count = result.count || 1;
+    if (count > 1) {
+      toast('已平均拆成 ' + count + ' 个任务（每个最多 5 个）', 'ok');
+    } else {
+      toast(result.position > 1 ? '已加入队列（第 ' + result.position + ' 位）' : '已开始下载');
+    }
+    switchTab('download');
+  } catch (e) {
+    toast('加入队列失败：' + e.message, 'err');
+  }
+}
+
+async function cancelDownload() {
+  try {
+    const result = await api('/api/cancel', {});
+    if (result.task) updateTask(result.task);
+    if (result.queue) updateQueue(result.queue);
+    toast('已请求取消');
+  } catch (e) {
+    toast('取消失败：' + e.message, 'err');
+  }
+}
+
+async function cancelQueued(id) {
+  try {
+    const result = await api('/api/download/cancel', { id });
+    if (result.queue) updateQueue(result.queue);
+    toast('已移出队列');
+  } catch (e) {
+    toast('取消失败：' + e.message, 'err');
+  }
+}
+
+async function clearQueue() {
+  try {
+    const result = await api('/api/download/clear', {});
+    updateQueue(result.queue);
+    toast(result.removed ? '已清空 ' + result.removed + ' 个排队任务' : '队列本来就是空的');
+  } catch (e) {
+    toast('清空失败：' + e.message, 'err');
+  }
+}
+
+async function refreshQueue() {
+  try {
+    const result = await api('/api/download/queue');
+    updateQueue(result);
+    if (result.running) updateTask(result.running);
+  } catch (e) { /* 队列接口不可用时静默 */ }
+}
+
+/* ---------------------------------------------------------------- 一键修复 */
+
+function repairScanText(scan) {
+  if (!scan) return '按车号并查详情，把页数不够的本子排进修复队列';
+  if (scan.error) return '比对失败：' + scan.error;
+  if (scan.running) {
+    const parts = [];
+    if (scan.phase === 'collect') {
+      parts.push('正在读取本地库…');
+    } else {
+      parts.push('正在比对 ' + (scan.done || 0) + ' / ' + (scan.total || 0) + ' 本');
+    }
+    const needs = (scan.needs || []).length;
+    if (needs) parts.push('已发现 ' + needs + ' 本缺页');
+    if (scan.cancelled) parts.push('正在停止…');
+    return parts.join(' · ');
+  }
+  if (!scan.total && !(scan.needs || []).length) {
+    return '按车号并查详情，把页数不够的本子排进修复队列';
+  }
+  const bits = ['比对完成：' + (scan.total || 0) + ' 本，缺页 ' + (scan.needs || []).length + ' 本'];
+  if (scan.queued) bits.push('已排 ' + scan.queued + ' 个修复任务');
+  return bits.join(' · ');
+}
+
+function renderRepairScan(scan) {
+  const meta = $('#repairScanMeta');
+  const button = $('#btnRepairScan');
+  const stop = $('#btnRepairScanStop');
+  if (!meta) return;
+  const previous = state.repairScan;
+  state.repairScan = scan || null;
+  meta.textContent = repairScanText(scan);
+  const running = !!(scan && scan.running);
+  if (button) {
+    button.disabled = running;
+    button.textContent = running ? '比对中…' : '一键修复缺页';
+  }
+  if (stop) stop.hidden = !running;
+  if (previous && previous.running && scan && !scan.running) {
+    const needs = (scan.needs || []).length;
+    if (scan.error) {
+      toast('比对失败：' + scan.error, 'err');
+    } else if (needs) {
+      toast('比对完成：' + needs + ' 本缺页' +
+        (scan.queued ? '，已排 ' + scan.queued + ' 个修复任务' : ''), 'ok');
+      refreshQueue();
+    } else {
+      toast('比对完成：没有缺页的本子', 'ok');
+    }
+  }
+}
+
+async function refreshRepairScan() {
+  try {
+    const result = await api('/api/repair/scan');
+    if (result.scan) renderRepairScan(result.scan);
+  } catch (e) { /* 老版本后端没有这个接口，静默 */ }
+}
+
+async function startRepairScan() {
+  try {
+    const result = await api('/api/repair/scan', { auto_queue: true });
+    renderRepairScan(result.scan);
+    toast('开始比对本地库页数，找到缺页会自动排队修复');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function stopRepairScan() {
+  try {
+    const result = await api('/api/repair/scan/cancel', {});
+    renderRepairScan(result.scan);
+    toast('已请求停止比对');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function queueStateText(state) {
+  return {
+    queued: '排队中', running: '下载中…', success: '已完成', partial: '部分失败',
+    failed: '失败', cancelled: '已取消',
+  }[state] || state;
+}
+
+function updateQueue(payload) {
+  const list = $('#queueList');
+  const meta = $('#queueMeta');
+  if (!list || !meta) return;
+  const items = (payload && payload.items) || [];
+  state.queue = items;
+  const active = payload && payload.running;
+  const parts = [];
+  if (active) {
+    parts.push(active.kind === 'repair'
+      ? '正在修复 ' + (active.ids || []).length + ' 本'
+      : '正在下载 ' + (active.ids || []).join(' '));
+  }
+  if (items.length) parts.push(items.length + ' 个排队任务');
+  meta.textContent = parts.length
+    ? parts.join(' · ') + '（按顺序执行，每批最多 5 个）'
+    : '暂无排队任务。一次只跑一个任务，按加入顺序执行。';
+  if (!items.length) {
+    list.innerHTML = '<div class="queue-empty">队列是空的，可以在上面输入车号加入。</div>';
+    return;
+  }
+  list.innerHTML = items.map((task) => {
+    const ids = task.kind === 'repair'
+      ? '修复 ' + (task.ids || []).length + ' 本'
+      : (task.ids || []).join(' ');
+    return '<div class="queue-item" data-qid="' + enc(task.id) + '">' +
+      '<span class="queue-pos">' + (task.position || '') + '</span>' +
+      '<span class="queue-ids">' + esc(ids) + '</span>' +
+      '<span class="queue-state ' + esc(task.state) + '">' + esc(queueStateText(task.state)) + '</span>' +
+      '<span class="queue-wait">等待 ' + esc(String(task.elapsed || 0)) + 's</span>' +
+      '<button class="btn ghost mini" data-cancel-qid="' + enc(task.id) + '">移除</button>' +
+      '</div>';
+  }).join('');
+}
+
+function taskElapsedText(seconds) {
+  const value = Number(seconds) || 0;
+  if (value < 60) return value.toFixed(1).replace(/\.0$/, '') + 's';
+  const mins = Math.floor(value / 60);
+  const rest = Math.round(value % 60);
+  return mins + 'm' + String(rest).padStart(2, '0') + 's';
+}
+
+function taskProgressText(task) {
+  const failed = task.failed ? '（失败 ' + task.failed + ' 张）' : '';
+  if ((task.chapters_total || 0) > 1) {
+    return '第 ' + Math.min(task.chapters_done, task.chapters_total) + ' / ' + task.chapters_total +
+      ' 章 · 图片 ' + task.done + ' / ' + (task.total || 0) + failed;
+  }
+  return task.done + ' / ' + task.total + failed;
+}
+
+function updateTask(task) {
+  const card = $('#taskCard');
+  const bar = $('#taskBar');
+  if (!task) {
+    $('#taskIds').textContent = '暂无任务';
+    $('#taskMeta').textContent = '下载任务会在这里显示进度。';
+    $('#taskCount').textContent = '0 / 0';
+    $('#taskElapsed').textContent = '';
+    bar.style.width = '0%';
+    bar.classList.remove('indeterminate');
+    card.className = 'card task-card';
+    $('#btnCancel').disabled = true;
+    return;
+  }
+  state.task = task;
+  if (task.kind !== 'repair') $('#downloadIds').value = (task.ids || []).join(' ');
+  const label = task.kind === 'repair'
+    ? '修复 ' + (task.ids || []).length + ' 本'
+    : (task.ids || []).join(' ');
+  $('#taskIds').textContent = label;
+  const stateText = {
+    running: task.kind === 'repair' ? '修复中…' : '下载中…',
+    success: task.kind === 'repair' ? '修复完成' : '下载完成',
+    partial: '部分失败',
+    failed: task.kind === 'repair' ? '修复失败' : '下载失败',
+    cancelled: '已取消',
+  }[task.state] || task.state;
+  let meta = stateText;
+  if (task.state === 'queued') meta = '排队中…';
+  if (task.error) meta += '　' + task.error;
+  $('#taskMeta').textContent = meta;
+  $('#taskCount').textContent = taskProgressText(task);
+  $('#taskElapsed').textContent = task.state === 'queued'
+    ? '等待 ' + taskElapsedText(task.elapsed)
+    : taskElapsedText(task.elapsed);
+  const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
+  const known = (task.chapters_total || 0) > 0 || (task.total || 0) > 0;
+  bar.classList.remove('indeterminate');
+  bar.style.width = percent + '%';
+  if (task.state === 'running' && !known) {
+    bar.classList.add('indeterminate');
+    bar.style.width = '35%';
+  }
+  card.className = 'card task-card state-' + task.state;
+  $('#btnCancel').disabled = task.state !== 'running';
+  if (state.lastTaskState === 'running' && task.state !== 'running') {
+    const tips = {
+      success: ['任务' + stateText, 'ok'],
+      partial: ['任务部分失败' + (task.failed ? '：' + task.failed + ' 张图片失败' : ''), 'err'],
+      failed: ['任务' + stateText, 'err'],
+      cancelled: ['任务' + stateText, 'ok'],
+    };
+    const tip = tips[task.state] || ['任务' + stateText, 'err'];
+    toast(tip[0], tip[1]);
+    loadLibrary();
+  }
+  state.lastTaskState = task.state;
+}
+
+/* ---------------------------------------------------------------- 本地库 */
+
+const LIBRARY_GATE_SECONDS = 5;
+
+function updateLibraryGate() {
+  const agree = $('#libraryAdultAgree');
+  const button = $('#btnLibraryEnter');
+  if (!agree || !button) return;
+  const left = state.libraryGateLeft;
+  button.disabled = !agree.checked || left > 0;
+  button.textContent = left > 0 ? '请等待 ' + left + ' 秒…' : '确认并进入';
+  const meta = $('#libraryGateMeta');
+  if (meta) {
+    meta.textContent = left > 0
+      ? '倒计时结束后才能确认'
+      : (agree.checked ? '确认后显示库内容' : '请先勾选年龄确认');
+  }
+}
+
+function startLibraryGateCountdown() {
+  if (state.libraryGateTimer) return;
+  state.libraryGateLeft = LIBRARY_GATE_SECONDS;
+  updateLibraryGate();
+  state.libraryGateTimer = setInterval(() => {
+    state.libraryGateLeft -= 1;
+    if (state.libraryGateLeft <= 0) {
+      state.libraryGateLeft = 0;
+      clearInterval(state.libraryGateTimer);
+      state.libraryGateTimer = null;
+    }
+    updateLibraryGate();
+  }, 1000);
+}
+
+function showLibraryContent() {
+  const gate = $('#libraryGate');
+  const content = $('#libraryContent');
+  if (gate) gate.hidden = true;
+  if (content) content.hidden = false;
+}
+
+function enterLibrary() {
+  if (state.adultConfirmed) {
+    showLibraryContent();
+    loadLibrary();
+    return;
+  }
+  const gate = $('#libraryGate');
+  const content = $('#libraryContent');
+  if (gate) gate.hidden = false;
+  if (content) content.hidden = true;
+  if (!state.libraryGateStarted) {
+    state.libraryGateStarted = true;
+    startLibraryGateCountdown();
+  }
+  updateLibraryGate();
+}
+
+function confirmLibraryEntry() {
+  if (state.libraryGateLeft > 0) return;
+  const agree = $('#libraryAdultAgree');
+  if (!agree || !agree.checked) {
+    toast('请先勾选年龄确认', 'err');
+    updateLibraryGate();
+    return;
+  }
+  state.adultConfirmed = true;
+  if (state.libraryGateTimer) {
+    clearInterval(state.libraryGateTimer);
+    state.libraryGateTimer = null;
+  }
+  showLibraryContent();
+  loadLibrary();
+}
+
+async function loadLibrary() {
+  if (!state.adultConfirmed) {
+    const content = $('#libraryContent');
+    if (content) content.hidden = true;
+    return;
+  }
+  showLibraryContent();
+  try {
+    const result = await api('/api/library');
+    state.library = result.items || [];
+    state.libraryBase = result.base_dir || '';
+    state.libraryStats = result.stats || null;
+    state.selected.clear();
+    syncLibSortUI();
+    renderLibrary(state.libraryBase);
+    maybeAutoEnrich();
+  } catch (e) {
+    $('#libraryGrid').innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>';
+  }
+}
+
+/* 词表里的 TAG 名 -> 分类，前端即时算 facets、给 chips 用，不用每次问后端。 */
+function installTagBook(data) {
+  const catalog = (data && data.catalog) || [];
+  const categoryOf = {};
+  catalog.forEach((group) => {
+    (group.tags || []).forEach((name) => { categoryOf[name] = group.name; });
+  });
+  state.tagBook = {
+    catalog,
+    categories: (data && data.categories) || catalog.map((group) => group.name),
+    popular: (data && data.popular) || [],
+    extra: (data && data.extra) || [],
+    categoryOf,
+  };
+  renderTagChips();
+  renderTagOptions();
+}
+
+async function loadLibraryTags() {
+  try {
+    installTagBook(await api('/api/tags'));
+  } catch (e) { /* 词表拉不到不影响本地库与搜索 */ }
+}
+
+function renderTagChips() {
+  const box = $('#tagChips');
+  if (!box) return;
+  const popular = state.tagBook.popular.slice(0, 12);
+  box.innerHTML = popular.map((name) =>
+    '<button class="chip ghost" data-tag="' + esc(name) + '">' + esc(name) + '</button>').join('');
+}
+
+function renderTagOptions() {
+  const list = $('#tagOptions');
+  if (!list) return;
+  const names = [];
+  state.tagBook.catalog.forEach((group) => {
+    (group.tags || []).forEach((name) => names.push(name));
+  });
+  state.tagBook.extra.slice(0, 120).forEach((name) => {
+    if (!names.includes(name)) names.push(name);
+  });
+  list.innerHTML = names.slice(0, 500).map((name) =>
+    '<option value="' + esc(name) + '"></option>').join('');
+}
+
+function syncTagDatalist() {
+  const input = $('#q');
+  const type = $('#searchType');
+  if (!input || !type) return;
+  if (type.value === 'tag') input.setAttribute('list', 'tagOptions');
+  else input.removeAttribute('list');
+}
+
+function libKeywordOk(item, words) {
+  if (!words.length) return true;
+  const hay = [item.rel, item.title, item.album_title, item.author, item.id,
+    (item.tags || []).join(' ')].filter(Boolean).join(' ').toLowerCase();
+  return words.every((word) => hay.includes(word));
+}
+
+/* 关键词过滤后的集合：TAG 计数面板按它统计，避免筛完 TAG 后选项自己消失。 */
+function libScoped() {
+  const raw = String(state.libFilter.q || '').trim().toLowerCase();
+  const words = raw ? raw.split(/\s+/).filter(Boolean) : [];
+  if (!words.length) return state.library.slice();
+  return state.library.filter((item) => libKeywordOk(item, words));
+}
+
+function libVisible() {
+  const filter = state.libFilter;
+  const wanted = filter.tags || [];
+  let items = libScoped();
+  if (wanted.length) {
+    items = items.filter((item) => {
+      const keys = item.tag_keys || [];
+      return wanted.every((key) => keys.includes(key));
+    });
+  }
+  const dir = filter.order === 'asc' ? 1 : -1;
+  const primary = (item) => {
+    if (filter.sort === 'id') return parseInt(item.id, 10) || 0;
+    if (filter.sort === 'size') return Number(item.size) || 0;
+    if (filter.sort === 'count') return Number(item.count) || 0;
+    return Number(item.ts) || 0;
+  };
+  if (filter.sort === 'title') {
+    items.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN') * dir);
+    return items;
+  }
+  // 主键相同时按标题兜底，保证翻页/重排后顺序稳定
+  items.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN'));
+  items.sort((a, b) => (primary(a) - primary(b)) * dir);
+  return items;
+}
+
+function libFacets(items) {
+  const counts = new Map();
+  items.forEach((item) => {
+    (item.tags || []).forEach((name, index) => {
+      const key = (item.tag_keys || [])[index] || name;
+      const row = counts.get(key) || { key, name, count: 0 };
+      row.count += 1;
+      counts.set(key, row);
+      state.tagNames[key] = row.name;
+      state.tagKeys[row.name] = key;
+    });
+  });
+  const byCategory = new Map();
+  counts.forEach((row) => {
+    const category = state.tagBook.categoryOf[row.name] || '其它';
+    if (!byCategory.has(category)) byCategory.set(category, []);
+    byCategory.get(category).push(row);
+  });
+  const order = state.tagBook.categories.concat(['其它']);
+  const groups = [];
+  order.forEach((category) => {
+    const rows = byCategory.get(category);
+    if (!rows || !rows.length) return;
+    rows.sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    groups.push({ name: category, tags: rows });
+  });
+  return groups;
+}
+
+function libTagName(key) {
+  return state.tagNames[key] || key;
+}
+
+function toggleLibTag(key) {
+  if (!key) return;
+  const tags = state.libFilter.tags.slice();
+  const index = tags.indexOf(key);
+  if (index >= 0) tags.splice(index, 1);
+  else tags.push(key);
+  state.libFilter.tags = tags;
+  renderLibrary(state.libraryBase);
+}
+
+function renderTagPanel(groups) {
+  const box = $('#libTagGroups');
+  if (!box) return;
+  const active = new Set(state.libFilter.tags);
+  if (!groups.length) {
+    box.innerHTML = '<div class="empty">还没有 TAG：点右侧「补 TAG」联网补全一次即可。</div>';
+    return;
+  }
+  box.innerHTML = groups.map((group) =>
+    '<div class="tag-group"><div class="tag-group-name">' + esc(group.name) + '</div>' +
+      '<div class="tag-list">' +
+        group.tags.map((row) =>
+          '<button class="tag-chip' + (active.has(row.key) ? ' active' : '') +
+            '" data-tag-key="' + esc(row.key) + '" data-tag-name="' + esc(row.name) + '">' +
+            esc(row.name) + '<span class="tag-count">' + row.count + '</span></button>').join('') +
+      '</div></div>').join('');
+}
+
+function defaultLibOrder(sort) {
+  return sort === 'title' ? 'asc' : 'desc';
+}
+
+function setLibSort(sort) {
+  state.libFilter.sort = ['time', 'id', 'title', 'size', 'count'].includes(sort) ? sort : 'time';
+  state.libFilter.order = defaultLibOrder(state.libFilter.sort);
+  syncLibSortUI();
+  renderLibrary(state.libraryBase);
+}
+
+function toggleLibOrder() {
+  state.libFilter.order = state.libFilter.order === 'asc' ? 'desc' : 'asc';
+  syncLibSortUI();
+  renderLibrary(state.libraryBase);
+}
+
+function syncLibSortUI() {
+  const sort = $('#libSort');
+  if (sort) sort.value = state.libFilter.sort;
+  const order = $('#libOrder');
+  if (order) order.textContent = state.libFilter.order === 'asc' ? '升序' : '降序';
+  const tagsBtn = $('#btnLibTags');
+  if (tagsBtn) tagsBtn.classList.toggle('active', state.libFilter.tagsOpen);
+  const panel = $('#libTagPanel');
+  if (panel) panel.hidden = !state.libFilter.tagsOpen;
+}
+
+function renderLibrary(baseDir) {
+  const items = libVisible();
+  const scoped = libScoped();
+  const showCover = state.libraryCover !== false;
+  const grid = $('#libraryGrid');
+  if (!grid) return;
+  grid.classList.toggle('rows', !showCover);
+  const total = state.library.length;
+  const meta = $('#libraryMeta');
+  if (meta) {
+    meta.textContent = (items.length === total ? total + ' 个目录' : items.length + ' / ' + total + ' 个目录') +
+      ' · ' + (baseDir || '');
+  }
+  renderTagPanel(libFacets(scoped));
+  const activeNames = state.libFilter.tags.map(libTagName);
+  const tagActive = $('#libTagActive');
+  if (tagActive) {
+    tagActive.textContent = activeNames.length ? '筛选中：' + activeNames.join(' + ') : '全部 TAG';
+  }
+  const clear = $('#libTagClear');
+  if (clear) clear.hidden = !activeNames.length;
+  const filterMeta = $('#libFilterMeta');
+  if (filterMeta) {
+    const stats = state.libraryStats || {};
+    let text = activeNames.length ? 'TAG：' + activeNames.join(' + ') : '';
+    if (state.enrichProgress) {
+      text = '补 TAG ' + state.enrichProgress.done + ' / ' + state.enrichProgress.total +
+        (state.enrichProgress.failed ? '（失败 ' + state.enrichProgress.failed + '）' : '');
+    } else if (stats.untagged) {
+      text = (text ? text + ' · ' : '') + '待补 TAG ' + stats.untagged + ' 个';
+    } else if (stats.total) {
+      text = (text ? text + ' · ' : '') + 'TAG 已齐全';
+    }
+    filterMeta.textContent = text;
+  }
+  if (!total) {
+    grid.innerHTML = '<div class="empty">还没有下载内容，先去搜索或下载吧。</div>';
+    updateLibrarySelection();
+    return;
+  }
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty">没有匹配的条目：换个关键词，或点 TAG 面板右上角清除筛选。</div>';
+    updateLibrarySelection();
+    return;
+  }
+  grid.innerHTML = items.map((item, index) => {
+    const picked = state.selected.has(item.rel);
+    const pick = '<label class="pick" title="选择"><input type="checkbox" data-pick="' +
+      esc(item.rel) + '"' + (picked ? ' checked' : '') + '></label>';
+    const actions = '<button class="mini accent" data-act="read">阅读</button>' +
+      '<button class="mini" data-act="open">打开</button>' +
+      '<button class="mini" data-act="export">导出</button>';
+    const sub = item.count + ' 张 · ' + esc(item.size_human);
+    const badges = [];
+    if (item.id) badges.push('<span class="badge id">JM' + esc(item.id) + '</span>');
+    if (item.missing) {
+      badges.push('<span class="badge warn" title="按官网页数比对，本地少 ' + item.missing + ' 页">缺 ' +
+        esc(item.missing) + ' 页</span>');
+    }
+    if (item.pub_date) badges.push('<span class="badge dim">' + esc(item.pub_date) + '</span>');
+    (item.tags || []).slice(0, showCover ? 3 : 6).forEach((name) => {
+      badges.push('<span class="badge tag" data-tag-name="' + esc(name) + '">' + esc(name) + '</span>');
+    });
+    const badgeHtml = badges.length ? '<div class="badges">' + badges.join('') + '</div>' : '';
+    const title = item.title || item.rel;
+    if (!showCover) {
+      const subLine = (item.rel && item.rel !== title ? esc(item.rel) + ' · ' : '') + sub;
+      return '<div class="album row' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '">' +
+        pick +
+        '<div class="idx">' + (index + 1) + '</div>' +
+        '<div class="body"><div class="name">' + esc(title) + '</div>' +
+        '<div class="sub">' + subLine + '</div>' +
+        badgeHtml + '</div>' +
+        '<div class="row-actions">' + actions + '</div></div>';
+    }
+    const cover = item.cover
+      ? '<img loading="lazy" src="/api/thumb?path=' + enc(item.cover) + '&w=360" alt="">'
+      : '';
+    return '<div class="album' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '">' +
+      pick +
+      '<div class="cover">' + cover + '</div>' +
+      '<div class="info"><div class="name">' + esc(title) + '</div>' +
+      '<div class="sub">' + sub + '</div>' + badgeHtml + '</div>' +
+      '<div class="hover">' + actions + '</div></div>';
+  }).join('');
+  updateLibrarySelection();
+}
+
+/* 第一次进库时如果一条 TAG 都没有，自动在后台补一次，省得用户面对空面板。 */
+function maybeAutoEnrich() {
+  if (state.autoEnriched) return;
+  const stats = state.libraryStats;
+  if (!stats || !stats.total || stats.tagged > 0) return;
+  state.autoEnriched = true;
+  enrichLibrary(0, true);
+}
+
+async function enrichLibrary(limit = 0, silent = false) {
+  try {
+    const result = await api('/api/library/enrich', { limit: limit || 0 });
+    if (result.running) {
+      state.enrichProgress = { done: 0, total: result.queued === 'all' ? 0 : result.queued, failed: 0 };
+      renderLibrary(state.libraryBase);
+    }
+    if (!silent) toast(result.running ? '已开始后台补全 TAG' : '补全任务已在运行', 'ok');
+  } catch (e) {
+    toast('补全失败：' + e.message, 'err');
+  }
+}
+
+function updateLibrarySelection() {
+  const count = state.selected.size;
+  $('#libSelected').textContent = '已选 ' + count;
+  $('#btnLibRename').disabled = count !== 1;
+  $('#btnLibDelete').disabled = count === 0;
+  const repair = repairTargets();
+  const repairBtn = $('#btnLibRepair');
+  if (repairBtn) {
+    repairBtn.disabled = repair.length === 0;
+    repairBtn.textContent = repair.length ? '修复缺失页（' + repair.length + '）' : '修复缺失页';
+  }
+  $$('#libraryGrid .album').forEach((card) => {
+    const picked = state.selected.has(card.dataset.rel);
+    card.classList.toggle('selected', picked);
+    const input = card.querySelector('[data-pick]');
+    if (input) input.checked = picked;
+  });
+  const all = $('#libSelectAll');
+  if (all) {
+    const visible = libVisible().length;
+    all.checked = visible > 0 && libVisible().every((item) => state.selected.has(item.rel));
+  }
+}
+
+function selectedLibraryItems() {
+  return state.library.filter((item) => state.selected.has(item.rel));
+}
+
+/* 只修「有车号、且按页数比对确实缺页」的目录；页数未知的也允许试一次。 */
+function repairTargets() {
+  return selectedLibraryItems().filter((item) =>
+    item.id && !(item.expect && item.count >= item.expect));
+}
+
+async function repairSelected() {
+  const targets = repairTargets();
+  if (!targets.length) {
+    toast('选中的目录没有车号，或页面都已齐全', 'err');
+    return;
+  }
+  const rels = targets.map((item) => item.rel);
+  try {
+    const result = await api('/api/library/repair', { rels: rels });
+    const count = result.count || 1;
+    toast(count > 1
+      ? '已加入修复队列：' + rels.length + ' 本平均拆成 ' + count + ' 个任务'
+      : '已加入修复队列（第 ' + result.position + ' 位，' + rels.length + ' 本）', 'ok');
+    updateQueue(result.queue);
+    refreshQueue();
+    switchTab('download');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function promptModal(title, label, value, onSubmit) {
+  openModal('<h2>' + esc(title) + '</h2><div class="modal-sub">' + esc(label) + '</div>' +
+    '<input class="modal-input" id="promptInput" value="' + esc(value) + '">' +
+    '<div class="modal-actions"><button class="btn ghost" id="promptCancel">取消</button>' +
+    '<button class="btn primary" id="promptOk">确定</button></div>');
+  const input = $('#promptInput');
+  input.focus();
+  input.select();
+  const submit = async () => {
+    const name = input.value.trim();
+    if (!name) { toast('名称不能为空', 'err'); return; }
+    $('#promptOk').disabled = true;
+    try {
+      await onSubmit(name);
+      closeModal();
+    } catch (e) {
+      toast(e.message, 'err');
+      $('#promptOk').disabled = false;
+    }
+  };
+  $('#promptOk').addEventListener('click', submit);
+  $('#promptCancel').addEventListener('click', closeModal);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') submit();
+  });
+}
+
+function confirmDelete(rels, onConfirm) {
+  openModal('<h2>移入回收站</h2>' +
+    '<div class="modal-sub">确定把以下 ' + rels.length + ' 个目录移入回收站？可从回收站恢复。</div>' +
+    '<div class="pick-list">' + rels.map((rel) => esc(rel)).join('<br>') + '</div>' +
+    '<div class="modal-actions"><button class="btn ghost" id="confirmCancel">取消</button>' +
+    '<button class="btn danger" id="confirmOk">移入回收站</button></div>');
+  $('#confirmCancel').addEventListener('click', closeModal);
+  $('#confirmOk').addEventListener('click', async () => {
+    $('#confirmOk').disabled = true;
+    try {
+      await onConfirm();
+      closeModal();
+    } catch (e) {
+      toast(e.message, 'err');
+      $('#confirmOk').disabled = false;
+    }
+  });
+}
+
+function renameSelected() {
+  const rel = Array.from(state.selected)[0];
+  if (!rel) return;
+  const current = rel.split('\\').pop();
+  promptModal('重命名', '新名称（仅改当前目录）', current, async (name) => {
+    const result = await api('/api/library/rename', { rel, name });
+    toast('已重命名：' + result.name, 'ok');
+    state.selected.clear();
+    await loadLibrary();
+  });
+}
+
+function deleteSelected() {
+  const rels = Array.from(state.selected);
+  if (!rels.length) return;
+  confirmDelete(rels, async () => {
+    const result = await api('/api/library/delete', { rels });
+    toast('已移入回收站：' + result.deleted.length + ' 个', 'ok');
+    state.selected.clear();
+    await loadLibrary();
+  });
+}
+
+async function appendLibraryIds() {
+  if (!window.confirm('扫描库中缺少车号的一级目录，并按本地导入记录/旧日志补上 [JM车号] 后缀？\n无法识别的目录不会改。')) return;
+  const btn = $('#btnLibAppendIds');
+  if (btn) btn.disabled = true;
+  try {
+    const response = await api('/api/library/append-ids', {});
+    const result = (response && response.result) || response || {};
+    const counts = result.counts || {};
+    const renamed = counts.renamed || 0;
+    const skipped = counts.skipped || 0;
+    const unresolved = counts.unresolved || 0;
+    toast('补车号完成：改名 ' + renamed + ' 个，跳过 ' + skipped +
+      ' 个，未识别 ' + unresolved + ' 个', renamed ? 'ok' : 'info');
+    if (unresolved) {
+      const names = (result.unresolved || []).slice(0, 20);
+      appendLog('未识别车号的目录（可手动重命名）：' + names.join('、') +
+        (unresolved > names.length ? ' 等' : ''), 'warn');
+    }
+    if (renamed) await loadLibrary();
+  } catch (e) {
+    toast('补车号失败：' + e.message, 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function formatBytes(value) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = Number(value || 0);
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return (index === 0 ? Math.round(size) : size.toFixed(1)) + ' ' + units[index];
+}
+
+function openImportModal() {
+  openModal(
+    '<h2>导入文件夹</h2>' +
+    '<div class="modal-sub">选单个车号文件夹（如 350234），也可以选任意上层目录；会递归扫描整棵目录树，把所有车号子文件夹识别为多个本子，联网取标题后复制到库并改名。</div>' +
+    '<textarea id="importPaths" class="modal-textarea" placeholder="每行一个文件夹路径，也可以点“浏览…”"></textarea>' +
+    '<label class="checkline" style="margin-top:10px"><input id="importSmart" type="checkbox" checked> 智能识别子目录（递归扫描整棵目录树，识别所有车号子文件夹）</label>' +
+    '<div class="row-actions" style="margin-top:10px">' +
+      '<button class="btn ghost" id="btnImportPick">浏览…</button>' +
+      '<button class="btn ghost" id="btnImportScan">分析</button>' +
+      '<span class="meta" id="importMeta" style="margin:0"></span>' +
+    '</div>' +
+    '<div class="progress hidden" id="importScanProgress" style="margin-top:8px"><div class="bar" id="importScanBar"></div></div>' +
+    '<div class="meta" id="importScanMeta"></div>' +
+    '<div id="importPreview"></div>' +
+    '<div id="importExisting"></div>' +
+    '<div class="progress hidden" id="importProgress"><div class="bar" id="importBar"></div></div>' +
+    '<div class="modal-actions">' +
+      '<button class="btn ghost" id="importCancel">取消</button>' +
+      '<button class="btn primary" id="importRun" disabled>开始导入</button>' +
+    '</div>'
+  );
+  $('#importCancel').addEventListener('click', closeModal);
+  $('#btnImportPick').addEventListener('click', pickImportFolder);
+  $('#btnImportScan').addEventListener('click', scanImports);
+  $('#importRun').addEventListener('click', runImport);
+  $('#importSmart').addEventListener('change', () => {
+    state.importItems = [];
+    $('#importPreview').innerHTML = '';
+    $('#importExisting').innerHTML = '';
+    $('#importExisting').classList.add('hidden');
+    $('#importRun').disabled = true;
+    if (importPaths().length) scanImports();
+  });
+  state.importItems = [];
+}
+
+async function pickImportFolder() {
+  try {
+    const result = await api('/api/library/import/pick', {});
+    if (!result.path) return;
+    const box = $('#importPaths');
+    box.value = (box.value ? box.value.replace(/\s+$/, '') + '\n' : '') + result.path;
+    await scanImports();
+  } catch (e) {
+    toast('选择文件夹失败：' + e.message, 'err');
+  }
+}
+
+function importPaths() {
+  return ($('#importPaths') ? $('#importPaths').value : '')
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function updateImportScanProgress(task) {
+  const wrap = $('#importScanProgress');
+  const bar = $('#importScanBar');
+  const meta = $('#importScanMeta');
+  if (!wrap || !bar || !meta) return;
+  if (!task) {
+    wrap.classList.add('hidden');
+    meta.textContent = '';
+    return;
+  }
+  const total = Number(task.total || 0);
+  const done = Number(task.done || 0);
+  let percent = total > 0 ? Math.round((done / total) * 100) : 8;
+  if (task.state === 'done') percent = 100;
+  percent = Math.max(0, Math.min(100, percent));
+  wrap.classList.remove('hidden');
+  bar.style.width = percent + '%';
+  const truncate = task.truncated
+    ? ' · 已忽略 ' + task.truncated + ' 个（超过上限）' : '';
+  const aborted = task.aborted
+    ? ' · ' + (task.abort_reason || '网络连续失败，已停止剩余查询') : '';
+  if (task.state === 'error') {
+    meta.textContent = '分析失败：' + (task.error || '未知错误');
+    wrap.classList.add('hidden');
+    return;
+  }
+  if (task.state === 'done') {
+    meta.textContent = '分析完成：' + total + ' 个' + truncate + aborted;
+    return;
+  }
+  if (task.phase === 'walk' || total <= 0) {
+    meta.textContent = '正在扫描目录树…';
+    return;
+  }
+  meta.textContent = '联网查询 ' + done + '/' + total +
+    (task.current ? ' · ' + task.current : '') + truncate + aborted;
+}
+
+function renderImportExisting(items) {
+  const box = $('#importExisting');
+  if (!box) return 0;
+  const existing = (items || []).filter((item) => item.ok && item.existing);
+  if (!existing.length) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return 0;
+  }
+  const rows = existing.slice(0, 8).map((item) =>
+    '<div class="import-existing-row">' +
+      '<span class="path">' + esc(item.source) + '</span>' +
+      '<span class="warn-text">已入库：' + esc(item.existing_target || item.target || '') +
+        (item.existing_reason ? '（' + esc(item.existing_reason) + '）' : '') + '</span>' +
+    '</div>').join('');
+  const more = existing.length > 8
+    ? '<div class="meta">还有 ' + (existing.length - 8) + ' 个已入库本子未展开</div>' : '';
+  box.innerHTML =
+    '<div class="import-existing">' +
+      '<div class="import-existing-title">发现 ' + existing.length + ' 个本子已经在本地库里</div>' +
+      '<div class="meta">这些本子不会自动覆盖。请选择处理方式后再开始导入：</div>' +
+      rows + more +
+      '<label class="checkline"><input type="radio" name="importExistingChoice" value="skip" checked> 跳过已入库的本子（推荐）</label>' +
+      '<label class="checkline"><input type="radio" name="importExistingChoice" value="copy"> 仍然导入（会复制一份，目标目录自动加序号）</label>' +
+    '</div>';
+  box.classList.remove('hidden');
+  return existing.length;
+}
+
+async function scanImports() {
+  if (state.importScanning) {
+    toast('分析正在进行，请等待当前分析完成', 'err');
+    return;
+  }
+  const paths = importPaths();
+  if (!paths.length) { toast('请先选择或填写文件夹路径', 'err'); return; }
+  state.importScanning = true;
+  state.importItems = [];
+  const scanBtn = $('#btnImportScan');
+  const metaEl = $('#importMeta');
+  const previewEl = $('#importPreview');
+  const existingEl = $('#importExisting');
+  const runBtn = $('#importRun');
+  if (scanBtn) scanBtn.disabled = true;
+  if (metaEl) metaEl.textContent = '联网查询中…';
+  if (previewEl) previewEl.innerHTML = '';
+  if (existingEl) {
+    existingEl.innerHTML = '';
+    existingEl.classList.add('hidden');
+  }
+  if (runBtn) runBtn.disabled = true;
+  updateImportScanProgress({ state: 'running', phase: 'walk', done: 0, total: 0, current: '' });
+  try {
+    const result = await api('/api/library/import/scan', {
+      paths,
+      smart: $('#importSmart') ? $('#importSmart').checked : true,
+    }, undefined, 1800000);
+    const items = result.items || [];
+    state.importItems = items;
+    const okCount = items.filter((item) => item.ok).length;
+    const existingCount = renderImportExisting(items);
+    const truncated = Number(result.truncated || 0);
+    const aborted = !!result.aborted;
+    const abortText = aborted
+      ? ' · ' + (result.abort_reason || '网络连续失败，已停止剩余查询') : '';
+    if (metaEl) {
+      metaEl.textContent = okCount + ' 个可导入 / ' + items.length + ' 个' +
+        (existingCount ? ' · ' + existingCount + ' 个已入库' : '') +
+        (truncated ? '（已达上限，忽略 ' + truncated + ' 个）' : '') + abortText;
+    }
+    if (previewEl) {
+      previewEl.innerHTML = items.map((item) => {
+        if (!item.ok) {
+          return '<div class="import-row bad"><span class="path">' + esc(item.source) + '</span>' +
+            '<span class="err">' + esc(item.error) + '</span></div>';
+        }
+        const warn = item.existing
+          ? '<span class="warn-text">已入库：' + esc(item.existing_reason || '') + '</span>' : '';
+        return '<div class="import-row' + (item.existing ? ' warn' : '') + '">' +
+          '<span class="path">' + esc(item.source) + '</span>' +
+          '<span class="target">→ ' + esc(item.target) + '</span>' +
+          '<span class="path">' + esc(item.title) + ' · ' + esc(item.author || '') + ' · ' + item.pages + ' 页</span>' +
+          warn + '</div>';
+      }).join('');
+    }
+    updateImportScanProgress({ state: 'done', total: items.length, done: items.length,
+      truncated: truncated, aborted: aborted, abort_reason: result.abort_reason || '' });
+    if (aborted) {
+      toast('网络连续失败，已停止剩余查询；已查询到的结果仍可导入', 'err');
+    }
+  } catch (e) {
+    if (metaEl) metaEl.textContent = '分析失败';
+    updateImportScanProgress({ state: 'error', error: e.message });
+    toast('分析失败：' + e.message, 'err');
+  } finally {
+    state.importScanning = false;
+    if (scanBtn) scanBtn.disabled = false;
+    if (runBtn) runBtn.disabled = !state.importItems.some((item) => item.ok);
+  }
+}
+
+async function runImport() {
+  const paths = importPaths();
+  if (!paths.length) return;
+  const selected = document.querySelector('input[name="importExistingChoice"]:checked');
+  const skipExisting = !selected || selected.value === 'skip';
+  const candidates = (state.importItems || []).filter(
+    (item) => item.ok && !(skipExisting && item.existing));
+  if (!candidates.length) {
+    toast(skipExisting ? '已入库的本子已全部跳过，没有可导入项' : '没有可导入项', 'err');
+    return;
+  }
+  $('#importRun').disabled = true;
+  $('#importMeta').textContent = '开始复制…';
+  $('#importProgress').classList.remove('hidden');
+  try {
+    const result = await api('/api/library/import/run', {
+      paths,
+      items: state.importItems,
+      smart: $('#importSmart') ? $('#importSmart').checked : true,
+      skip_existing: skipExisting,
+    });
+    updateImportProgress(result.task);
+  } catch (e) {
+    toast('导入失败：' + e.message, 'err');
+    $('#importRun').disabled = false;
+    $('#importProgress').classList.add('hidden');
+  }
+}
+
+function updateImportProgress(task) {
+  if (!task || !$('#importBar')) return;
+  $('#importProgress').classList.remove('hidden');
+  const percent = task.total_files > 0
+    ? Math.min(100, (task.done_files / task.total_files) * 100) : 0;
+  $('#importBar').style.width = percent + '%';
+  $('#importMeta').textContent = task.state === 'running'
+    ? '复制中 ' + task.done_files + '/' + task.total_files + ' · ' +
+      formatBytes(task.done_bytes) + ' / ' + formatBytes(task.total_bytes)
+    : '导入' + ({ success: '完成', partial: '部分完成', failed: '失败' }[task.state] || task.state) +
+      (task.skipped_existing ? ' · 已跳过 ' + task.skipped_existing + ' 个已入库本子' : '');
+}
+
+async function openReader(rel) {
+  try {
+    const result = await api('/api/chapters?rel=' + enc(rel));
+    const chapters = result.chapters || [];
+    if (!chapters.length) {
+      toast('这个目录里没有图片', 'err');
+      return;
+    }
+    if (chapters.length === 1) {
+      await openChapter(chapters[0].rel, rel);
+      return;
+    }
+    const rows = chapters.map((chapter) =>
+      '<div class="chapter-item" data-chapter="' + esc(chapter.rel) + '">' +
+        '<span>' + esc(chapter.title) + '</span><small>' + chapter.count + ' 张</small></div>').join('');
+    openModal('<h2>' + esc(result.title) + '</h2><div class="modal-sub">共 ' + chapters.length + ' 章</div>' + rows);
+    $('#modalContent').querySelectorAll('.chapter-item').forEach((row) => {
+      row.addEventListener('click', () => {
+        closeModal();
+        openChapter(row.dataset.chapter, rel);
+      });
+    });
+  } catch (e) {
+    toast('打开失败：' + e.message, 'err');
+  }
+}
+
+async function openChapter(rel, albumRel) {
+  try {
+    const result = await api('/api/pages?rel=' + enc(rel));
+    state.reader = {
+      rel,
+      album: albumRel || rel,
+      pages: result.pages || [],
+      mode: state.reader.mode || 'scroll',
+    };
+    $('#readerTitle').textContent = result.title + ' · ' + state.reader.pages.length + ' 页';
+    $('#reader').classList.remove('hidden');
+    renderReader();
+    $('#btnReaderMode').textContent = state.reader.mode === 'scroll' ? '双页' : '滚动';
+  } catch (e) {
+    toast('读取章节失败：' + e.message, 'err');
+  }
+}
+
+function renderReader() {
+  const body = $('#readerBody');
+  const reader = $('#reader');
+  const pages = state.reader.pages;
+  reader.classList.toggle('scroll', state.reader.mode === 'scroll');
+  reader.classList.toggle('double', state.reader.mode === 'double');
+  if (state.reader.mode === 'scroll') {
+    body.innerHTML = pages.map((page) =>
+      '<img loading="lazy" src="' + esc(page.url) + '" data-name="' + esc(page.name) + '">').join('');
+  } else {
+    const rows = [];
+    let index = 0;
+    while (index < pages.length) {
+      const page = pages[index];
+      const next = pages[index + 1];
+      if (isWidePage(page)) {
+        rows.push('<div class="page-row wide">' + pageImg(page) + '</div>');
+        index += 1;
+      } else if (next && !isWidePage(next)) {
+        rows.push('<div class="page-row">' + pageImg(page) + pageImg(next) + '</div>');
+        index += 2;
+      } else {
+        rows.push('<div class="page-row">' + pageImg(page) + '</div>');
+        index += 1;
+      }
+    }
+    body.innerHTML = rows.join('');
+  }
+  const key = 'jmhud:scroll:' + state.reader.rel;
+  const saved = parseFloat(localStorage.getItem(key) || '0');
+  requestAnimationFrame(() => {
+    body.scrollTop = saved * Math.max(0, body.scrollHeight - body.clientHeight);
+  });
+  body.onscroll = () => {
+    const max = Math.max(1, body.scrollHeight - body.clientHeight);
+    localStorage.setItem(key, String(body.scrollTop / max));
+  };
+}
+
+function pageImg(page) {
+  return '<img loading="lazy" src="' + esc(page.url) + '" data-name="' + esc(page.name) + '">';
+}
+
+function isWidePage(page) {
+  return page.w && page.h && page.w / page.h > 1.05;
+}
+
+function closeReader() {
+  $('#reader').classList.add('hidden');
+  $('#readerBody').innerHTML = '';
+}
+
+function toggleReaderMode() {
+  state.reader.mode = state.reader.mode === 'scroll' ? 'double' : 'scroll';
+  $('#btnReaderMode').textContent = state.reader.mode === 'scroll' ? '双页' : '滚动';
+  renderReader();
+}
+
+/* ---------------------------------------------------------------- 导出 */
+
+function showExport(rel) {
+  openModal(
+    '<h2>导出</h2><div class="modal-sub">' + esc(rel) + '</div>' +
+    '<div class="modal-actions" style="justify-content:flex-start;flex-wrap:wrap">' +
+      '<button class="btn primary" data-export="pdf">PDF</button>' +
+      '<button class="btn ghost" data-export="zip">ZIP</button>' +
+      '<button class="btn ghost" data-export="long">长图</button>' +
+    '</div>'
+  );
+  $('#modalContent').querySelectorAll('[data-export]').forEach((button) => {
+    button.addEventListener('click', () => runExport(rel, button.dataset.export));
+  });
+}
+
+async function runExport(rel, kind) {
+  closeModal();
+  toast('正在导出 ' + kind.toUpperCase() + '…');
+  try {
+    const result = await api('/api/postprocess', { rel, kind });
+    toast('已导出：' + result.path, 'ok');
+    appendLog('导出完成：' + result.path, 'info');
+  } catch (e) {
+    toast('导出失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- 代理 */
+
+function fmtProxyValue(value, empty) {
+  if (!value) return empty;
+  if (typeof value === 'string') return value || empty;
+  if (typeof value === 'object') {
+    const values = [...new Set(Object.values(value).filter(Boolean).map(String))];
+    return values.length ? values.join(' / ') : empty;
+  }
+  return String(value);
+}
+
+function fmtConfiguredProxy(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text.toLowerCase() === 'system') return '跟随系统（system）';
+  if (text.toLowerCase() === 'auto') return '自动（auto，等同跟随系统）';
+  return fmtProxyValue(value, '未设置（直连）');
+}
+
+async function refreshProxyStatus() {
+  try {
+    const result = await api('/api/proxy/status');
+    state.proxy = result;
+    $('#proxyConfigured').textContent = fmtConfiguredProxy(result.configured);
+    $('#proxySystem').textContent = Object.keys(result.system || {}).length
+      ? fmtProxyValue(result.system, '未开启') : '未开启';
+  } catch (e) { /* ignore */ }
+}
+
+function renderProxyResults(items, error) {
+  const box = $('#proxyResults');
+  if (error) {
+    box.innerHTML = '<div class="empty">扫描失败：' + esc(error) + '</div>';
+    return;
+  }
+  if (!items || !items.length) {
+    box.innerHTML = '<div class="empty">没有发现代理。先启动 Clash / v2rayN，或手动填地址。</div>';
+    return;
+  }
+  box.innerHTML = items.map((item) =>
+    '<div class="proxy-row ' + (item.ok ? 'ok' : 'bad') + '">' +
+      '<div class="addr">' + esc(item.addr) + '</div>' +
+      '<div class="src">' + esc(item.source) + '</div>' +
+      '<div class="state">' + esc(item.message) + '</div>' +
+      (item.ok ? '<button class="mini accent" data-proxy="' + esc(item.use) + '">使用</button>' : '') +
+    '</div>').join('');
+}
+
+async function proxyScan() {
+  $('#proxyResults').innerHTML = '<div class="empty">扫描并实测中…（未启动代理时没有结果）</div>';
+  try {
+    await api('/api/proxy/scan', {});
+  } catch (e) {
+    toast('扫描失败：' + e.message, 'err');
+  }
+}
+
+async function proxyApply(value) {
+  const target = String(value || $('#proxyInput').value || '').trim();
+  if (!target) {
+    toast('请输入代理地址', 'err');
+    return;
+  }
+  toast('正在实测 ' + target + '…');
+  try {
+    await api('/api/proxy/apply', { value: target });
+  } catch (e) {
+    toast('应用失败：' + e.message, 'err');
+  }
+}
+
+async function proxyTest() {
+  toast('正在实测网络…');
+  try {
+    await api('/api/proxy/test', {});
+  } catch (e) {
+    toast('实测失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- VPN */
+
+function fmtUptime(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value < 60) return value + ' 秒';
+  if (value < 3600) return Math.floor(value / 60) + ' 分钟';
+  return Math.floor(value / 3600) + ' 小时 ' + Math.floor((value % 3600) / 60) + ' 分';
+}
+
+function vpnSetBusy(busy) {
+  ['btnVpnInstall', 'btnVpnStart', 'btnVpnStop'].forEach((id) => {
+    const button = $('#' + id);
+    if (!button) return;
+    button.disabled = !!busy;
+  });
+}
+
+function renderVpn(v) {
+  state.vpn = v;
+  const sub = v.subscription || {};
+  const sys = v.system_proxy || {};
+  const support = v.tun_support || {};
+  $('#vpnState').textContent = v.running
+    ? '运行中 · ' + fmtUptime(v.uptime)
+    : (v.busy ? '处理中：' + v.busy : '已停止');
+  $('#vpnVersion').textContent = v.installed ? (v.version || '已安装') : '未安装';
+  $('#vpnPort').textContent = v.running ? '127.0.0.1:' + v.port : '127.0.0.1:' + v.port + '（未监听）';
+  $('#vpnSysProxy').textContent = sys.ours
+    ? '已指向 VPN：' + (sys.server || '')
+    : (sys.enabled ? '其他代理：' + (sys.server || '已启用') : '未开启');
+  $('#vpnTun').textContent = v.tun
+    ? '已启用'
+    : ('关闭' + (support.ready ? '' : '（缺 wintun / 管理员）'));
+
+  if (!$('#vpnSubUrl').matches(':focus') && sub.url) $('#vpnSubUrl').value = sub.url;
+  $('#vpnTunToggle').checked = !!v.tun;
+  $('#vpnSysToggle').checked = v.running ? !!sys.ours : !!v.system_proxy_setting;
+  $('#vpnTunToggle').disabled = !!v.busy || !!v.running;
+  $('#vpnSysToggle').disabled = !!v.busy;
+  $('#vpnMode').value = v.mode || 'rule';
+
+  const wintunRow = $('#vpnWintunRow');
+  const needWintun = !!(support.can_install && !support.dll);
+  if (wintunRow) wintunRow.hidden = !needWintun;
+  const wintunButton = $('#btnVpnWintun');
+  if (wintunButton && !state.vpnWintunBusy) {
+    wintunButton.disabled = false;
+    wintunButton.textContent = '下载 wintun.dll';
+  }
+
+  renderVpnSubscriptionExtra(sub);
+
+  const autoHours = Number(sub.auto_update_hours);
+  $('#vpnSubAuto').value = String([0, 12, 24, 72].includes(autoHours) ? autoHours : 0);
+  $('#vpnSubAuto').disabled = !!v.busy || state.vpnAutoBusy;
+  $('#btnVpnAutoSave').disabled = !!v.busy || state.vpnAutoBusy;
+  $('#btnVpnPaste').disabled = !!v.busy || state.vpnPasteBusy;
+  $('#btnVpnPasteSave').disabled = !!v.busy || state.vpnPasteBusy;
+  if (!state.vpnAutostartBusy) $('#vpnAutostart').checked = !!v.autostart;
+
+  const pct = v.progress ? Number(v.progress.percent) || 0 : 0;
+  $('#vpnBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+  let hint = '';
+  if (!v.installed) hint = '尚未安装 mihomo 内核。点“安装 / 更新内核”会从 gh-proxy 等镜像下载。';
+  else if (v.running) hint = '内核运行在 127.0.0.1:' + v.port + '，控制台 127.0.0.1:' + v.controller_port + '。';
+  else if (sub.set) {
+    hint = '订阅已就绪：' + (sub.name || 'subscription') + '（' + (sub.proxies || 0) + ' 个节点';
+    if (sub.providers) hint += ' / ' + sub.providers + ' 个 provider';
+    hint += '）。';
+  }
+  else hint = '先安装内核，再填写订阅地址；默认开启系统代理，TUN 需要管理员和 wintun.dll。';
+  if (v.busy && v.progress && v.progress.message) hint = v.progress.message;
+  else if (v.last_error) hint += ' 最近错误：' + v.last_error;
+  if (state.vpnDiagBusy) hint = '正在诊断…';
+  $('#vpnHint').textContent = hint;
+
+  vpnSetBusy(!!v.busy);
+  $('#btnVpnMode').disabled = !v.running || !!v.busy;
+  $('#vpnMode').disabled = !v.running || !!v.busy;
+  $('#btnVpnRefreshNodes').disabled = !v.running || !!v.busy;
+  $('#btnVpnDelays').disabled = !v.running || !!v.busy;
+  $('#btnVpnDiagnose').disabled = !!v.busy || state.vpnDiagBusy;
+  $('#btnVpnUseJm').disabled = !v.running || !!v.busy;
+  $('#btnVpnResetJm').disabled = !v.running || !!v.busy;
+  if (!v.installed || v.running) {
+    $('#btnVpnStart').disabled = true;
+  }
+  if (!v.running) {
+    $('#vpnNodesMeta').textContent = '启动后显示策略组和节点';
+  } else if (!state.vpnGroups.length) {
+    $('#vpnNodesMeta').textContent = '正在读取策略组…';
+  }
+}
+
+function vpnDelayOf(group, node) {
+  const value = group.delays ? Number(group.delays[node]) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : Infinity;
+}
+
+function vpnSortNodes(group, sort) {
+  const nodes = (group.all || []).slice();
+  if (sort === 'none') return nodes;
+  if (sort === 'name') {
+    return nodes.sort((a, b) => String(a).localeCompare(String(b), 'zh-CN'));
+  }
+  return nodes.sort((a, b) => {
+    const delayA = vpnDelayOf(group, a);
+    const delayB = vpnDelayOf(group, b);
+    if (delayA === delayB) return String(a).localeCompare(String(b), 'zh-CN');
+    return delayA - delayB;
+  });
+}
+
+function renderVpnGroups(result) {
+  if (result) {
+    state.vpnGroups = result.groups || [];
+    if (result.mode) state.vpnNodeMode = result.mode;
+  }
+  const box = $('#vpnGroups');
+  const meta = $('#vpnNodesMeta');
+  const groups = state.vpnGroups || [];
+  const searchInput = $('#vpnNodeSearch');
+  const sortInput = $('#vpnNodeSort');
+  const query = String((searchInput ? searchInput.value : state.vpnNodeSearch) || '').trim().toLowerCase();
+  const sort = String((sortInput && sortInput.value) || state.vpnNodeSort || 'delay');
+  state.vpnNodeSearch = query;
+  state.vpnNodeSort = sort;
+  if (!groups.length) {
+    box.innerHTML = '<div class="empty">没有策略组。检查订阅是否包含 proxy-groups。</div>';
+    meta.textContent = state.vpnNodeMode
+      ? '0 个策略组 · 模式 ' + state.vpnNodeMode
+      : '启动后显示策略组和节点';
+    return;
+  }
+  let matched = 0;
+  const html = groups.map((group) => {
+    const nodes = vpnSortNodes(group, sort).filter((node) => !query || String(node).toLowerCase().includes(query));
+    if (!nodes.length) return '';
+    matched += nodes.length;
+    const items = nodes.map((node) => {
+      const delay = group.delays && group.delays[node];
+      const selected = group.now === node;
+      return '<button class="vpn-node' + (selected ? ' sel' : '') + '"' +
+        ' data-vpn-group="' + esc(group.name) + '" data-vpn-node="' + esc(node) + '">' +
+        '<span class="vpn-node-name">' + esc(node) + '</span>' +
+        (selected ? '<span class="badge">当前</span>' : '') +
+        '<span class="vpn-node-delay">' + (delay ? delay + ' ms' : '—') + '</span>' +
+      '</button>';
+    }).join('');
+    return '<div class="vpn-group">' +
+      '<div class="vpn-group-head"><b>' + esc(group.name) + '</b>' +
+        '<span>' + esc(group.type) + ' · 当前 ' + esc(group.now || '—') + '</span></div>' +
+      '<div class="vpn-nodes">' + items + '</div>' +
+    '</div>';
+  }).join('');
+  box.innerHTML = html || '<div class="empty">没有匹配的节点。</div>';
+  meta.textContent = groups.length + ' 个策略组 · 模式 ' + (state.vpnNodeMode || 'rule') +
+    (query ? ' · 匹配 ' + matched + ' 个节点' : '');
+}
+
+async function refreshVpn(loadNodes) {
+  try {
+    const vpn = await api('/api/vpn/status');
+    renderVpn(vpn);
+    if (loadNodes && vpn.running) await loadVpnNodes();
+  } catch (e) {
+    $('#vpnState').textContent = '无法读取状态';
+    $('#vpnHint').textContent = e.message;
+  }
+}
+
+async function loadVpnNodes() {
+  try {
+    const result = await api('/api/vpn/nodes');
+    renderVpnGroups(result);
+  } catch (e) {
+    $('#vpnGroups').innerHTML = '<div class="empty">读取节点失败：' + esc(e.message) + '</div>';
+    $('#vpnNodesMeta').textContent = '读取失败';
+  }
+}
+
+async function vpnInstall() {
+  vpnSetBusy(true);
+  $('#vpnBar').style.width = '2%';
+  try {
+    await api('/api/vpn/install', {});
+    toast('开始安装 mihomo 内核…');
+  } catch (e) {
+    vpnSetBusy(false);
+    toast('安装失败：' + e.message, 'err');
+  }
+}
+
+async function vpnStart() {
+  vpnSetBusy(true);
+  try {
+    const result = await api('/api/vpn/start', {
+      tun: $('#vpnTunToggle').checked,
+      system_proxy: $('#vpnSysToggle').checked,
+    });
+    if (result.status) renderVpn(result.status);
+    toast('mihomo 已启动', 'ok');
+    loadVpnNodes();
+    refreshStatus();
+  } catch (e) {
+    vpnSetBusy(false);
+    toast('启动失败：' + e.message, 'err');
+    refreshVpn(false);
+  }
+}
+
+async function vpnStop() {
+  vpnSetBusy(true);
+  try {
+    const result = await api('/api/vpn/stop', {});
+    if (result.status) renderVpn(result.status);
+    toast('mihomo 已停止', 'ok');
+    $('#vpnGroups').innerHTML = '';
+    refreshStatus();
+  } catch (e) {
+    vpnSetBusy(false);
+    toast('停止失败：' + e.message, 'err');
+  }
+}
+
+async function vpnSaveSubscription() {
+  const source = $('#vpnSubUrl').value.trim();
+  if (!source) {
+    toast('请输入订阅地址', 'err');
+    return;
+  }
+  try {
+    await api('/api/vpn/sub', { source });
+    toast('正在拉取订阅…');
+  } catch (e) {
+    toast('订阅失败：' + e.message, 'err');
+  }
+}
+
+async function vpnSetMode() {
+  try {
+    await api('/api/vpn/mode', { mode: $('#vpnMode').value });
+    toast('模式已切换', 'ok');
+    loadVpnNodes();
+  } catch (e) {
+    toast('切换模式失败：' + e.message, 'err');
+  }
+}
+
+async function vpnDelays() {
+  toast('正在测速…');
+  try {
+    await api('/api/vpn/delays', {});
+  } catch (e) {
+    toast('测速失败：' + e.message, 'err');
+  }
+}
+
+async function vpnSelectNode(group, node) {
+  try {
+    await api('/api/vpn/select', { group, node });
+    toast('已切换：' + node, 'ok');
+    loadVpnNodes();
+  } catch (e) {
+    toast('切换失败：' + e.message, 'err');
+  }
+}
+
+async function vpnApplyJmcomic(action) {
+  try {
+    const result = await api('/api/vpn/jmcomic', { action });
+    toast(action === 'off' ? 'JMComic 已恢复跟随系统' : 'JMComic 已指向 VPN 端口 ' + result.value, 'ok');
+    refreshStatus();
+    refreshProxyStatus();
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+  }
+}
+
+function vpnFmtBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '—';
+  if (value < 1024) return value + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+  return (value / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function vpnFmtTime(value) {
+  if (value == null || value === '') return '—';
+  let date;
+  if (typeof value === 'number') date = new Date(value < 1e12 ? value * 1000 : value);
+  else date = new Date(String(value).replace(' ', 'T'));
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (n) => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
+function vpnFmtAge(hours) {
+  const value = Math.max(0, Number(hours) || 0);
+  if (value < 48) return Math.round(value) + ' 小时';
+  return Math.round(value / 24) + ' 天';
+}
+
+function renderVpnSubscriptionExtra(sub) {
+  const badges = $('#vpnSubBadges');
+  if (badges) {
+    if (sub.stale) {
+      const age = Number(sub.age_hours);
+      badges.innerHTML = '<span class="badge warn">' +
+        (Number.isFinite(age) && age >= 0 ? '订阅已 ' + vpnFmtAge(age) + ' 未更新' : '订阅长时间未更新') +
+      '</span>';
+    } else {
+      badges.innerHTML = '';
+    }
+  }
+  if (Array.isArray(sub.backups)) renderVpnBackups(sub.backups);
+  else renderVpnBackups(null);
+}
+
+function renderVpnBackups(list) {
+  if (Array.isArray(list)) state.vpnBackups = list;
+  const items = state.vpnBackups || [];
+  const meta = $('#vpnBackupMeta');
+  if (meta) {
+    if (state.vpnBackupMax) meta.textContent = '保留最近 ' + state.vpnBackupMax + ' 份';
+    else if (items.length) meta.textContent = '共 ' + items.length + ' 份';
+    else meta.textContent = '';
+  }
+  const box = $('#vpnBackupList');
+  if (!box) return;
+  if (!items.length) {
+    box.innerHTML = '<div class="empty vpn-backup-empty">暂无备份，更新订阅时会自动保留上一份。</div>';
+    return;
+  }
+  box.innerHTML = items.map((item, index) => {
+    const name = String(item.name || '');
+    const label = '备份 ' + (index + 1) + ' · ' + vpnFmtTime(item.updated_at) + ' · ' + vpnFmtBytes(item.bytes);
+    return '<div class="vpn-backup-row">' +
+      '<span class="vpn-backup-name" title="' + esc(name) + '">' + esc(label) + '</span>' +
+      '<button class="btn ghost mini" data-vpn-restore="' + esc(name) + '"' +
+        (state.vpnRestoreBusy ? ' disabled' : '') + '>回滚</button>' +
+    '</div>';
+  }).join('');
+}
+
+async function loadVpnBackups(force) {
+  if (state.vpnBackupsLoading) return;
+  if (!force && state.vpnBackupsLoaded) return;
+  state.vpnBackupsLoading = true;
+  try {
+    const result = await api('/api/vpn/backup');
+    state.vpnBackupsLoaded = true;
+    state.vpnBackupRetryAt = 0;
+    if (Array.isArray(result.backups)) state.vpnBackups = result.backups;
+    if (result.max != null) state.vpnBackupMax = Number(result.max) || 0;
+    renderVpnBackups(null);
+  } catch (e) {
+    state.vpnBackupsLoaded = false;
+    state.vpnBackupRetryAt = Date.now() + 60000;
+  } finally {
+    state.vpnBackupsLoading = false;
+  }
+}
+
+async function vpnRestore(name) {
+  if (!name || state.vpnRestoreBusy) return;
+  const label = String(name).replace(/^.*\.bak\.(\d+)$/, '备份 $1');
+  if (!window.confirm('确定回滚到「' + label + '」吗？当前订阅会被替换。')) return;
+  state.vpnRestoreBusy = true;
+  renderVpnBackups(null);
+  try {
+    const result = await api('/api/vpn/restore', { name });
+    if (result.status) renderVpn(result.status);
+    let shown = label;
+    if (typeof result.summary === 'string' && result.summary) shown = result.summary;
+    else if (result.summary && typeof result.summary === 'object' && result.summary.name) {
+      shown = String(result.summary.name);
+    }
+    toast('已回滚订阅：' + shown, 'ok');
+    state.vpnBackupsLoaded = false;
+    await loadVpnBackups(true);
+    refreshVpn(true);
+    loadVpnNodes();
+  } catch (e) {
+    toast('回滚失败：' + e.message, 'err');
+  } finally {
+    state.vpnRestoreBusy = false;
+    renderVpnBackups(null);
+  }
+}
+
+function vpnBestNames(value) {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.filter(Boolean).join('、');
+  if (typeof value === 'object') return Object.keys(value).map((key) => value[key]).filter(Boolean).join('、');
+  return String(value);
+}
+
+function vpnBestNotice(selected) {
+  const names = vpnBestNames(selected);
+  const text = '已切到最快节点：' + (names || '（无变化）');
+  const now = Date.now();
+  if (state.vpnBestNotice.text === text && now - state.vpnBestNotice.at < 5000) return;
+  state.vpnBestNotice = { text, at: now };
+  toast(text, 'ok');
+}
+
+function vpnNoticeOnce(key, text, kind) {
+  const now = Date.now();
+  const last = state[key];
+  const sameText = !!last && last.text === text;
+  const sameError = !!last && kind === 'err' && last.kind === 'err';
+  if ((sameText || sameError) && now - last.at < 5000) return;
+  state[key] = { text, at: now, kind: kind || 'ok' };
+  toast(text, kind || 'ok');
+}
+
+async function vpnBest() {
+  if (state.vpnBestBusy) return;
+  const button = $('#btnVpnBest');
+  const label = button.textContent;
+  state.vpnBestBusy = true;
+  button.disabled = true;
+  button.textContent = '测速中…';
+  try {
+    const result = await api('/api/vpn/best', {});
+    if (result.selected) vpnBestNotice(result.selected);
+    await loadVpnNodes();
+  } catch (e) {
+    toast('测速选节点失败：' + e.message, 'err');
+  } finally {
+    state.vpnBestBusy = false;
+    button.disabled = false;
+    button.textContent = label;
+    refreshVpn(false);
+  }
+}
+
+function vpnRenderDiagnose(result) {
+  const box = $('#vpnDiag');
+  if (!box) return;
+  box.hidden = false;
+  const checks = Array.isArray(result.checks) ? result.checks : [];
+  const checkBox = $('#vpnDiagChecks');
+  if (checkBox) {
+    checkBox.innerHTML = checks.length ? checks.map((check) => '<div class="diag-row ' + (check.ok ? 'ok' : 'bad') + '">' +
+      '<span class="diag-mark">' + (check.ok ? '✅' : '❌') + '</span>' +
+      '<span class="diag-name">' + esc(check.name || '') + '</span>' +
+      '<span class="diag-detail">' + esc(check.detail || '') + '</span>' +
+    '</div>').join('') : '<div class="empty">没有检查项。</div>';
+  }
+  const exit = result.exit || {};
+  const same = exit.same === true ? '相同' : (exit.same === false ? '不同' : '未知');
+  const exitBox = $('#vpnDiagExit');
+  if (exitBox) {
+    exitBox.textContent = '出口 IP · 直连：' + (exit.direct || '—') +
+      ' · 代理：' + (exit.proxy || '—') + ' · 是否相同：' + same +
+      (exit.error ? ' · 错误：' + exit.error : '');
+  }
+  state.vpnDiagText = String(result.report || '');
+  const report = $('#vpnDiagReport');
+  if (report) report.textContent = state.vpnDiagText || '（没有报告内容）';
+  const meta = $('#vpnDiagMeta');
+  if (meta) meta.textContent = result.generated_at ? '生成时间：' + vpnFmtTime(result.generated_at) : '诊断完成';
+}
+
+async function vpnDiagnose() {
+  if (state.vpnDiagBusy) return;
+  const button = $('#btnVpnDiagnose');
+  state.vpnDiagBusy = true;
+  button.disabled = true;
+  $('#vpnDiag').hidden = false;
+  $('#vpnDiagMeta').textContent = '正在诊断…';
+  $('#vpnDiagChecks').innerHTML = '<div class="empty">正在检查内核、配置与出口 IP…</div>';
+  $('#vpnDiagExit').textContent = '';
+  $('#vpnDiagReport').textContent = '';
+  $('#vpnHint').textContent = '正在诊断…';
+  try {
+    const result = await api('/api/vpn/diagnose');
+    vpnRenderDiagnose(result);
+    toast(result.ok ? '诊断完成：全部通过' : '诊断完成：发现问题，请查看报告', result.ok ? 'ok' : 'err');
+  } catch (e) {
+    toast('诊断失败：' + e.message, 'err');
+    $('#vpnDiag').hidden = true;
+  } finally {
+    state.vpnDiagBusy = false;
+    button.disabled = false;
+    refreshVpn(false);
+  }
+}
+
+async function vpnDiagCopy() {
+  const text = state.vpnDiagText || ($('#vpnDiagReport') ? $('#vpnDiagReport').textContent : '');
+  if (!String(text || '').trim()) {
+    toast('还没有诊断报告可复制', 'err');
+    return;
+  }
+  await copyText(String(text));
+}
+
+async function loadVpnLog() {
+  if (state.vpnLogLoading) return;
+  const box = $('#vpnLogBox');
+  if (!box) return;
+  const button = $('#btnVpnLogRefresh');
+  state.vpnLogLoading = true;
+  if (button) button.disabled = true;
+  box.textContent = '正在读取…';
+  try {
+    const result = await api('/api/vpn/log?lines=200');
+    const lines = Array.isArray(result.lines) ? result.lines : [];
+    box.textContent = lines.length ? lines.join('\n') : '（日志为空）';
+    box.scrollTop = box.scrollHeight;
+    const meta = $('#vpnLogMeta');
+    if (meta) meta.textContent = result.path ? '路径：' + result.path : 'mihomo 内核日志';
+  } catch (e) {
+    box.textContent = '读取失败：' + e.message;
+  } finally {
+    state.vpnLogLoading = false;
+    if (button) button.disabled = false;
+  }
+}
+
+function openVpnLog() {
+  openModal('<h2>mihomo 内核日志</h2>' +
+    '<div class="meta vpn-log-meta" id="vpnLogMeta">正在读取…</div>' +
+    '<div class="row-actions vpn-log-actions">' +
+      '<button class="btn ghost mini" id="btnVpnLogRefresh">刷新</button>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn ghost" onclick="closeModal()">关闭</button>' +
+    '</div>' +
+    '<pre class="logbox" id="vpnLogBox">正在读取…</pre>');
+  $('#btnVpnLogRefresh').addEventListener('click', loadVpnLog);
+  loadVpnLog();
+}
+
+async function vpnWintun() {
+  if (state.vpnWintunBusy) return;
+  const button = $('#btnVpnWintun');
+  state.vpnWintunBusy = true;
+  button.disabled = true;
+  button.textContent = '正在下载…';
+  try {
+    await api('/api/vpn/wintun', {});
+    toast('开始下载 wintun.dll…');
+    setTimeout(() => {
+      if (!state.vpnWintunBusy) return;
+      state.vpnWintunBusy = false;
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = '下载 wintun.dll';
+      }
+      refreshVpn(false);
+    }, 120000);
+  } catch (e) {
+    state.vpnWintunBusy = false;
+    button.disabled = false;
+    button.textContent = '下载 wintun.dll';
+    toast('下载 wintun.dll 失败：' + e.message, 'err');
+  }
+}
+
+function vpnPasteOpen() {
+  const box = $('#vpnPasteBox');
+  if (!box) return;
+  box.hidden = false;
+  const area = $('#vpnPaste');
+  if (area) setTimeout(() => area.focus(), 0);
+}
+
+function vpnPasteClose() {
+  const box = $('#vpnPasteBox');
+  if (box) box.hidden = true;
+}
+
+async function vpnPasteImport() {
+  if (state.vpnPasteBusy) return;
+  const area = $('#vpnPaste');
+  const source = area ? area.value.trim() : '';
+  if (!source) {
+    toast('请先粘贴订阅内容', 'err');
+    return;
+  }
+  state.vpnPasteBusy = true;
+  $('#btnVpnPasteSave').disabled = true;
+  try {
+    await api('/api/vpn/sub', { source });
+    toast('正在导入订阅…');
+    if (area) area.value = '';
+    vpnPasteClose();
+    state.vpnBackupsLoaded = false;
+    refreshVpn(false);
+  } catch (e) {
+    toast('导入订阅失败：' + e.message, 'err');
+  } finally {
+    state.vpnPasteBusy = false;
+    $('#btnVpnPasteSave').disabled = false;
+  }
+}
+
+async function vpnSaveAutoUpdate() {
+  if (state.vpnAutoBusy) return;
+  const hours = Number($('#vpnSubAuto').value) || 0;
+  state.vpnAutoBusy = true;
+  $('#btnVpnAutoSave').disabled = true;
+  $('#vpnSubAuto').disabled = true;
+  try {
+    const result = await api('/api/vpn/settings', { sub_auto_update_hours: hours });
+    if (result.status) renderVpn(result.status);
+    toast(hours ? '订阅自动更新：每 ' + hours + ' 小时' : '已关闭订阅自动更新', 'ok');
+  } catch (e) {
+    toast('保存自动更新设置失败：' + e.message, 'err');
+    if (state.vpn) renderVpn(state.vpn);
+  } finally {
+    state.vpnAutoBusy = false;
+    $('#btnVpnAutoSave').disabled = !!(state.vpn && state.vpn.busy);
+    $('#vpnSubAuto').disabled = !!(state.vpn && state.vpn.busy);
+  }
+}
+
+async function vpnSetAutostart(enabled) {
+  if (state.vpnAutostartBusy) return;
+  const checkbox = $('#vpnAutostart');
+  state.vpnAutostartBusy = true;
+  checkbox.disabled = true;
+  try {
+    const result = await api('/api/vpn/autostart', { enabled: !!enabled });
+    const on = result.autostart != null ? !!result.autostart : !!enabled;
+    checkbox.checked = on;
+    vpnNoticeOnce('vpnAutostartNotice', on ? '已加入开机自启' : '已取消开机自启', 'ok');
+  } catch (e) {
+    checkbox.checked = !enabled;
+    toast('设置开机自启失败：' + e.message, 'err');
+  } finally {
+    state.vpnAutostartBusy = false;
+    checkbox.disabled = false;
+  }
+}
+
+/* ---------------------------------------------------------------- 设置 */
+
+function applyLibraryCover(enabled) {
+  state.libraryCover = !!enabled;
+  const checkbox = $('#setLibraryCover');
+  if (checkbox) checkbox.checked = state.libraryCover;
+  try { localStorage.setItem('jmhud.libraryCover', state.libraryCover ? '1' : '0'); } catch (e) { /* ignore */ }
+  const grid = $('#libraryGrid');
+  if (grid) grid.classList.toggle('rows', !state.libraryCover);
+  if (state.library.length || state.libraryBase) renderLibrary(state.libraryBase);
+}
+
+function setLibraryCover(enabled) {
+  applyLibraryCover(enabled);
+  api('/api/prefs', { library_cover: !!enabled }).catch(() => {});
+  toast(state.libraryCover ? '图库将展示封面图' : '图库已切换为列表排列', 'ok');
+}
+
+async function loadSettings() {
+  try {
+    const settings = await api('/api/settings');
+    $('#setImpl').value = settings.impl;
+    $('#setImage').value = settings.image;
+    $('#setPhoto').value = settings.photo;
+    $('#setImportMax').value = settings.import_max == null ? 0 : settings.import_max;
+    const appendId = $('#setAppendId');
+    if (appendId) appendId.checked = settings.append_id !== false;
+    const libCover = $('#setLibraryCover');
+    if (libCover) libCover.checked = settings.library_cover !== false;
+    if (state.status && state.status.log_level) {
+      $('#logLevel').value = String(state.status.log_level).toUpperCase();
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function saveSettings() {
+  try {
+    const result = await api('/api/settings', {
+      impl: $('#setImpl').value,
+      image: Number($('#setImage').value),
+      photo: Number($('#setPhoto').value),
+      import_max: Number($('#setImportMax').value || 0),
+      append_id: $('#setAppendId').checked,
+      library_cover: $('#setLibraryCover').checked,
+    });
+    applyLibraryCover(result.settings.library_cover !== false);
+    toast('配置已保存', 'ok');
+    appendLog('已保存设置：impl=' + result.settings.impl +
+      ' image=' + result.settings.image + ' photo=' + result.settings.photo +
+      ' 导入上限=' + (result.settings.import_max || '不限制') +
+      ' 补车号=' + (result.settings.append_id ? '开启' : '关闭'), 'info');
+    await refreshStatus();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- 账号 */
+
+function accountBusy(busy) {
+  ['#btnAccountSave', '#btnAccountLogin', '#btnAccountCheckin',
+    '#btnAccountLogout', '#btnAccountClear']
+    .forEach((sel) => { $(sel).disabled = busy; });
+}
+
+function renderAccount(account) {
+  state.account = account;
+  const el = $('#accountState');
+  const logged = !!account.logged_in;
+  const running = account.login_state === 'running';
+  const failed = account.login_state === 'error';
+  let label = '未配置';
+  let cls = '';
+  if (running) { label = '登录中…'; cls = 'wait'; }
+  else if (logged) { label = '已登录'; cls = 'ok'; }
+  else if (failed) { label = '登录失败'; cls = 'err'; }
+  else if (account.has_password) { label = '未登录'; cls = ''; }
+  el.textContent = label;
+  el.className = 'account-state ' + cls;
+  const bits = [];
+  if (account.username) bits.push(account.username);
+  if (logged && account.user_id) bits.push('UID ' + account.user_id);
+  if (account.last_login) bits.push('上次登录 ' + fmtTs(account.last_login));
+  if (account.login_error) bits.push(account.login_error);
+  $('#accountMeta').textContent = bits.join(' · ');
+  if (document.activeElement !== $('#accountUser')) {
+    $('#accountUser').value = account.username || '';
+  }
+  $('#accountAuto').checked = !!account.auto_login;
+
+  $('#accountAutoCheckin').checked = !!account.auto_checkin;
+  const ck = account.checkin || {};
+  const ckEl = $('#checkinState');
+  const ckCls = { running: 'wait', ok: 'ok', already: 'ok', error: 'err' }[ck.state] || '';
+  let ckLabel = '未签到';
+  if (ck.state === 'running') ckLabel = '签到中…';
+  else if (ck.state === 'ok' || ck.state === 'already') {
+    ckLabel = ck.date === ck.today ? '今日已签到' : '上次签到';
+  } else if (ck.state === 'error') ckLabel = '签到失败';
+  else if (!logged) ckLabel = '登录后自动签到';
+  ckEl.textContent = ckLabel;
+  ckEl.className = 'account-state ' + ckCls;
+  const ckBits = [];
+  if (ck.message) ckBits.push(ck.message);
+  if (ck.verified === true) ckBits.push('已核对');
+  if (ck.verified === false && ck.state === 'ok') ckBits.push('未核对');
+  if (ck.at) ckBits.push(fmtTs(ck.at));
+  if (ck.state === 'error' && ck.date) ckBits.push(ck.date);
+  $('#checkinMeta').textContent = ckBits.join(' · ');
+}
+
+async function loadAccount(silent) {
+  try {
+    renderAccount(await api('/api/account'));
+  } catch (e) {
+    if (!silent) toast('读取账号状态失败：' + e.message, 'err');
+  }
+}
+
+async function saveAccount() {
+  const username = $('#accountUser').value.trim();
+  if (!username) { toast('请填写用户名', 'err'); return; }
+  const body = { username, auto_login: $('#accountAuto').checked };
+  const password = $('#accountPass').value;
+  if (password) body.password = password;
+  accountBusy(true);
+  try {
+    const result = await api('/api/account/save', body);
+    $('#accountPass').value = '';
+    renderAccount(result.account);
+    if (result.login_error) toast(result.login_error, 'err');
+    else toast('账号已保存并登录', 'ok');
+  } catch (e) {
+    toast('保存账号失败：' + e.message, 'err');
+  } finally {
+    accountBusy(false);
+  }
+}
+
+async function loginAccount() {
+  accountBusy(true);
+  try {
+    const result = await api('/api/account/login', { force: true });
+    renderAccount(result.account);
+    toast('登录成功', 'ok');
+  } catch (e) {
+    toast('登录失败：' + e.message, 'err');
+    await loadAccount(true);
+  } finally {
+    accountBusy(false);
+  }
+}
+
+async function logoutAccount() {
+  accountBusy(true);
+  try {
+    renderAccount((await api('/api/account/logout', {})).account);
+    toast('已退出登录', 'ok');
+  } catch (e) {
+    toast('退出失败：' + e.message, 'err');
+  } finally {
+    accountBusy(false);
+  }
+}
+
+async function clearAccount() {
+  if (!window.confirm('确定清除 option.yml 中的用户名、密码和登录态？')) return;
+  accountBusy(true);
+  try {
+    renderAccount((await api('/api/account/clear', {})).account);
+    $('#accountPass').value = '';
+    toast('账号已清除', 'ok');
+  } catch (e) {
+    toast('清除失败：' + e.message, 'err');
+  } finally {
+    accountBusy(false);
+  }
+}
+
+async function setAutoLogin(enabled) {
+  try {
+    renderAccount((await api('/api/account/auto-login', { enabled })).account);
+    toast(enabled ? '已开启启动时自动登录' : '已关闭启动时自动登录', 'ok');
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+    loadAccount(true);
+  }
+}
+
+async function setAutoCheckin(enabled) {
+  try {
+    renderAccount((await api('/api/account/auto-checkin', { enabled })).account);
+    toast(enabled ? '已开启登录后自动签到' : '已关闭登录后自动签到', 'ok');
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+    loadAccount(true);
+  }
+}
+
+async function checkinAccount() {
+  accountBusy(true);
+  try {
+    const result = await api('/api/account/checkin', {});
+    if (result.account) renderAccount(result.account);
+    const ck = result.checkin || {};
+    if (ck.performed) {
+      toast(ck.state === 'already' ? '今天已经签到过了' : '签到成功', 'ok');
+    } else {
+      toast(ck.skipped || '今天已签到', 'ok');
+    }
+  } catch (e) {
+    toast('签到失败：' + e.message, 'err');
+    await loadAccount(true);
+  } finally {
+    accountBusy(false);
+  }
+}
+
+function renderCover(data) {
+  data = data || {};
+  state.cover = data;
+  const enabled = !!data.enabled;
+  $('#coverEnabled').checked = enabled;
+  const stateEl = $('#coverState');
+  stateEl.className = 'account-state ' + (enabled ? 'ok' : '');
+  stateEl.textContent = enabled ? '已开启' : '未开启';
+  $('#coverMeta').textContent = enabled
+    ? '按需抓取 · 缓存 .hud\\covers'
+    : '默认关闭，开启后才会请求封面';
+}
+
+async function loadCoverSettings(silent) {
+  try {
+    const was = !!(state.cover && state.cover.enabled);
+    renderCover(await api('/api/cover/settings'));
+    if (state.cover.enabled && !was && state.lastSearch && state.lastSearch.mode === 'online') {
+      renderOnline();
+    }
+  } catch (e) {
+    if (!silent) toast('封面状态读取失败：' + e.message, 'err');
+  }
+}
+
+async function setCoverEnabled(enabled) {
+  try {
+    const result = await api('/api/cover/settings', { enabled });
+    renderCover(result.cover);
+    if (state.lastSearch && state.lastSearch.mode === 'online') renderOnline();
+    if (enabled) {
+      toast('搜索封面已开启；图床慢时请耐心等待或关闭', 'ok');
+    } else {
+      toast('搜索封面已关闭，不再请求封面', 'ok');
+    }
+  } catch (e) {
+    toast('封面设置失败：' + e.message, 'err');
+    loadCoverSettings(true);
+  }
+}
+
+function renderMemory(data) {
+  data = data || {};
+  state.memory = data;
+  const enabled = !!data.enabled;
+  $('#memoryEnabled').checked = enabled;
+  const stateEl = $('#memoryState');
+  stateEl.className = 'account-state ' + (enabled ? 'ok' : '');
+  stateEl.textContent = enabled ? '已开启' : '已关闭';
+  const bits = [data.albums || 0, ' 本车号 · ',
+    data.imported || 0, ' 个已导入 · ',
+    data.failures || 0, ' 条导入失败 · ',
+    data.searches || 0, ' 个搜索页 · ',
+    data.covers || 0, ' 张封面 · ',
+    data.size_human || '0 B'].join('');
+  $('#memoryMeta').textContent = bits + (data.path ? ' · ' + data.path : '') +
+    (data.album_fresh_ttl_hours ? ' · 详情 ' + data.album_fresh_ttl_hours + ' 小时内直接使用' : '');
+  const failEl = $('#memoryFailures');
+  if (failEl) {
+    const recent = data.recent_failures || [];
+    failEl.textContent = recent.length
+      ? '最近查不到：' + recent.slice(0, 3).map((r) =>
+          (r.id || '?') + ' ' + (r.reason || '未知原因')).join('；')
+      : '';
+  }
+  const limits = data.limit_ranges || {};
+  const fields = {
+    memoryMaxAlbums: ['max_albums', 5000],
+    memoryMaxSearches: ['max_searches', 200],
+    memoryMaxCovers: ['max_covers', 3000],
+    memoryMaxFailures: ['max_failures', 1000],
+  };
+  Object.keys(fields).forEach((id) => {
+    const [key, fallback] = fields[id];
+    const input = $('#' + id);
+    if (!input) return;
+    input.value = data[key] != null ? data[key] : fallback;
+    const range = limits[key];
+    if (Array.isArray(range) && range.length === 2) {
+      input.min = range[0];
+      input.max = range[1];
+    }
+  });
+}
+
+async function saveMemoryLimits() {
+  const payload = {
+    max_albums: Number($('#memoryMaxAlbums').value),
+    max_searches: Number($('#memoryMaxSearches').value),
+    max_covers: Number($('#memoryMaxCovers').value),
+    max_failures: Number($('#memoryMaxFailures').value),
+  };
+  try {
+    renderMemory((await api('/api/memory/limits', payload)).memory);
+    toast('记忆上限已保存，超出部分已裁剪', 'ok');
+  } catch (e) {
+    toast('保存记忆上限失败：' + e.message, 'err');
+    loadMemory(true);
+  }
+}
+
+async function loadMemory(silent) {
+  try {
+    renderMemory(await api('/api/memory'));
+  } catch (e) {
+    if (!silent) toast('记忆状态读取失败：' + e.message, 'err');
+  }
+}
+
+async function setMemoryEnabled(enabled) {
+  try {
+    const result = await api('/api/memory/settings', { enabled });
+    renderMemory(result.memory);
+    toast(enabled ? '记忆文件夹已开启' : '记忆文件夹已关闭（已有记录保留）', 'ok');
+  } catch (e) {
+    toast('记忆设置失败：' + e.message, 'err');
+    loadMemory(true);
+  }
+}
+
+async function clearMemory() {
+  if (!window.confirm('确定清空记忆文件夹？只会删除 memory\\ 下的缓存，不影响下载文件。')) return;
+  try {
+    renderMemory((await api('/api/memory/clear', {})).memory);
+    toast('记忆文件夹已清空', 'ok');
+  } catch (e) {
+    toast('清空失败：' + e.message, 'err');
+  }
+}
+
+function netRows(rows, kind) {
+  return (rows || []).slice(0, 5).map((row) => {
+    const ok = !!row.ok;
+    const label = kind === 'image' ? '图床' : 'API';
+    const detail = ok ? (row.ms || 0) + ' ms' : (row.error || ('HTTP ' + (row.status || 0)));
+    return '<div class="net-line">'
+      + '<span class="tag ' + (kind === 'image' ? 'img' : '') + '">' + label + '</span>'
+      + '<span class="tag ' + (ok ? 'ok' : 'bad') + '">' + (ok ? '可用' : '失败') + '</span>'
+      + '<span class="name" title="' + esc(row.domain) + '">' + esc(row.domain) + '</span>'
+      + '<span class="ms">' + esc(detail) + '</span>'
+      + '</div>';
+  }).join('');
+}
+
+function fillNetworkSelect(select, values, selected) {
+  if (!select) return;
+  const list = [];
+  (values || []).forEach((value) => {
+    value = String(value || '').trim();
+    if (value && !list.includes(value)) list.push(value);
+  });
+  if (!list.length) {
+    select.innerHTML = '<option value="">无可用线路</option>';
+    return;
+  }
+  select.innerHTML = list.map((value) =>
+    '<option value="' + esc(value) + '">' + esc(value) + '</option>').join('');
+  const current = selected || select.value;
+  select.value = list.includes(current) ? current : list[0];
+}
+
+function renderNetwork(data) {
+  data = data || {};
+  state.network = data;
+  state.networkBusy = !!data.busy;
+  const manual = data.manual || {};
+  const manualApi = manual.api || '';
+  const manualImage = manual.image || '';
+  const hasManual = !!(manualApi || manualImage);
+  const currentApi = data.current_api || data.api_order || [];
+  const currentImage = data.current_image || data.image_order || [];
+  const availableApi = (data.available_api && data.available_api.length)
+    ? data.available_api : currentApi;
+  const availableImage = (data.available_image && data.available_image.length)
+    ? data.available_image : currentImage;
+  fillNetworkSelect($('#networkApiSelect'), availableApi, manualApi || currentApi[0] || '');
+  fillNetworkSelect($('#networkImageSelect'), availableImage, manualImage || currentImage[0] || '');
+  const stateEl = $('#networkState');
+  const available = !!data.available;
+  if (data.busy) {
+    stateEl.className = 'account-state wait';
+    stateEl.textContent = '测速中';
+  } else if (hasManual) {
+    stateEl.className = 'account-state ok';
+    stateEl.textContent = '手动线路';
+  } else if (data.last_error) {
+    stateEl.className = 'account-state err';
+    stateEl.textContent = '最近失败';
+  } else if (available) {
+    stateEl.className = 'account-state ok';
+    stateEl.textContent = '已应用';
+  } else {
+    stateEl.className = 'account-state';
+    stateEl.textContent = '未测速';
+  }
+  if (data.busy) {
+    $('#networkMeta').textContent = '正在测 API 线路与图床，最多约 30 秒';
+  } else if (hasManual) {
+    $('#networkMeta').textContent = '手动选择：API ' + (manualApi || '保持原顺序')
+      + ' · 图床 ' + (manualImage || '保持原顺序')
+      + (manual.updated_at ? ' · ' + fmtTs(manual.updated_at) : '');
+  } else if (available) {
+    $('#networkMeta').textContent = '上次测速 ' + fmtTs(data.updated_at)
+      + ' · 缓存 ' + Math.round((data.cache_ttl || 86400) / 3600) + ' 小时';
+  } else if (data.last_error) {
+    $('#networkMeta').textContent = '上次失败：' + data.last_error;
+  } else {
+    $('#networkMeta').textContent = '当前使用 jmcomic 默认线路顺序';
+  }
+  const body = netRows(data.api, 'api') + netRows(data.image, 'image');
+  $('#networkDetail').innerHTML = body
+    || (hasManual
+      ? '<div class="hint">当前使用手动选择的线路；点“测速并选线”可重新自动选择。</div>'
+      : '<div class="hint">点“测速并选线”后，会把最快的 API 线路和图床排到最前。</div>');
+  $('#btnNetworkOptimize').disabled = !!data.busy;
+  $('#btnNetworkOptimize').textContent = data.busy ? '测速中…' : '测速并选线';
+  $('#btnNetworkApplyManual').disabled = !!data.busy;
+  $('#btnNetworkResetManual').disabled = !!data.busy || !hasManual;
+  $('#networkApiSelect').disabled = !!data.busy;
+  $('#networkImageSelect').disabled = !!data.busy;
+}
+
+async function loadNetwork(silent) {
+  try {
+    renderNetwork(await api('/api/network'));
+  } catch (e) {
+    if (!silent) toast('网络状态读取失败：' + e.message, 'err');
+  }
+}
+
+async function optimizeNetwork() {
+  if (state.networkBusy) return;
+  try {
+    const result = await api('/api/network/optimize', {});
+    if (result.network) renderNetwork(result.network);
+    toast('已开始测速；完成后会自动应用最快线路', 'ok');
+  } catch (e) {
+    toast('测速失败：' + e.message, 'err');
+    loadNetwork(true);
+  }
+}
+
+async function applyNetworkManual() {
+  if (state.networkBusy) return;
+  const apiDomain = $('#networkApiSelect').value;
+  const imageDomain = $('#networkImageSelect').value;
+  if (!apiDomain || !imageDomain) {
+    toast('没有可用的线路选项，请先测速一次', 'err');
+    return;
+  }
+  try {
+    const result = await api('/api/network/manual', {
+      api: apiDomain, image: imageDomain,
+    });
+    if (result.network) renderNetwork(result.network);
+    toast('已应用手动线路', 'ok');
+  } catch (e) {
+    toast('应用手动线路失败：' + e.message, 'err');
+    loadNetwork(true);
+  }
+}
+
+async function resetNetworkManual() {
+  if (state.networkBusy) return;
+  try {
+    const result = await api('/api/network/manual', { reset: true });
+    if (result.network) renderNetwork(result.network);
+    toast('已恢复自动线路', 'ok');
+  } catch (e) {
+    toast('恢复自动线路失败：' + e.message, 'err');
+    loadNetwork(true);
+  }
+}
+
+function renderTranslate(data) {
+  data = data || {};
+  state.translate = data;
+  const enabled = !!data.enabled;
+  const available = !!data.available;
+  $('#translateEnabled').checked = enabled;
+  const stateEl = $('#translateState');
+  const metaEl = $('#translateMeta');
+  stateEl.className = 'account-state ' + (enabled ? (available ? 'ok' : 'err') : '');
+  stateEl.textContent = enabled ? (available ? (data.loaded ? '已开启' : '已开启 · 待加载') : '模型不可用') : '未开启';
+  if (available) {
+    metaEl.textContent = (data.cache || 0) + ' 条缓存' + (data.loaded ? ' · 已加载' : '');
+  } else {
+    metaEl.textContent = '缺少 models\\ 模型或运行库';
+  }
+  if (data.error) metaEl.textContent = data.error;
+}
+
+async function loadTranslate(silent) {
+  try {
+    const data = await api('/api/translate');
+    renderTranslate(data);
+    if (data && data.enabled) translateResults();
+  } catch (e) {
+    if (!silent) toast('翻译状态读取失败：' + e.message, 'err');
+  }
+}
+
+async function setTranslateEnabled(enabled) {
+  try {
+    const result = await api('/api/translate/settings', { enabled });
+    renderTranslate(result.translate);
+    if (enabled) {
+      toast('搜索翻译已开启；首次使用会加载本地模型', 'ok');
+      translateResults();
+    } else {
+      $$('#searchResults .trans').forEach((el) => el.remove());
+      toast('搜索翻译已关闭', 'ok');
+    }
+  } catch (e) {
+    toast('翻译设置失败：' + e.message, 'err');
+    loadTranslate(true);
+  }
+}
+
+async function translateResults() {
+  if (!state.translate || !state.translate.enabled || state.translateBusy) return;
+  const search = state.lastSearch;
+  if (!search || search.mode !== 'online' || !search.data) return;
+  const items = (search.data.items || []).filter((item) => item.id && item.title);
+  const pending = items.filter((item) => !state.translated.has(String(item.id)));
+  if (!pending.length) {
+    applyTranslated();
+    return;
+  }
+  state.translateBusy = true;
+  try {
+    const batch = pending.slice(0, 60);
+    const result = await api('/api/translate', { texts: batch.map((item) => item.title) });
+    const values = result.translations || [];
+    batch.forEach((item, index) => {
+      if (values[index]) state.translated.set(String(item.id), values[index]);
+    });
+    applyTranslated();
+  } catch (e) {
+    if (!state.translateErrorAt || Date.now() - state.translateErrorAt > 30000) {
+      state.translateErrorAt = Date.now();
+      toast('本地翻译失败：' + e.message, 'err');
+    }
+    loadTranslate(true);
+  } finally {
+    state.translateBusy = false;
+  }
+}
+
+function applyTranslated() {
+  $$('#searchResults .result').forEach((row) => {
+    const value = state.translated.get(String(row.dataset.id));
+    if (!value) return;
+    const body = row.querySelector('.body');
+    const title = body && body.querySelector('.title');
+    if (!title) return;
+    let line = body.querySelector('.trans');
+    if (!line) {
+      line = document.createElement('div');
+      line.className = 'trans';
+      title.insertAdjacentElement('afterend', line);
+    }
+    line.textContent = '译：' + value;
+  });
+}
+
+async function applyLogLevel() {
+  try {
+    const result = await api('/api/logs/level', { level: $('#logLevel').value });
+    if (state.status) state.status.log_level = result.level;
+    toast('日志级别：' + result.level, 'ok');
+    appendLog('日志级别切换为 ' + result.level, 'info', 'hud');
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+  }
+}
+
+async function showDiagnostics() {
+  openModal('<div class="empty">正在生成诊断报告…</div>');
+  try {
+    const result = await api('/api/diagnostics', {});
+    state.diagText = result.text;
+    openModal(
+      '<h2>诊断报告</h2>' +
+      '<div class="modal-sub">' + esc(result.path) + '</div>' +
+      '<pre class="diag">' + esc(result.text) + '</pre>' +
+      '<div class="modal-actions">' +
+        '<button class="btn ghost" id="btnCopyDiag">复制</button>' +
+        '<button class="btn ghost" id="btnOpenDiagDir">打开日志目录</button>' +
+        '<button class="btn primary" id="btnCloseDiag">关闭</button>' +
+      '</div>'
+    );
+    $('#btnCopyDiag').addEventListener('click', () => copyText(state.diagText));
+    $('#btnOpenDiagDir').addEventListener('click', () =>
+      api('/api/logs/open', {}).catch((e) => toast(e.message, 'err')));
+    $('#btnCloseDiag').addEventListener('click', closeModal);
+  } catch (e) {
+    openModal('<div class="empty">诊断失败：' + esc(e.message) + '</div>');
+  }
+}
+
+/* ---------------------------------------------------------------- 定时任务 */
+
+function fmtTs(ts) {
+  if (!ts) return '—';
+  const date = new Date(Number(ts) * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return (date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+    pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
+async function loadSchedule(silent) {
+  try {
+    const data = await api('/api/schedule');
+    state.schedule = data;
+    renderSchedule(data);
+  } catch (e) {
+    if (!silent) {
+      $('#scheduleMeta').textContent = '定时模块不可用：' + e.message;
+      toast('定时模块不可用：' + e.message, 'err');
+    }
+  }
+}
+
+function renderSchedule(data) {
+  const policy = data.policy || {};
+  const stats = data.stats || {};
+  const guard = data.guard || {};
+  const profile = data.profile || {};
+  const flow = data.flow || {};
+  const quota = data.quota || {};
+  const budgetGb = Number(flow.budget_gb) || 0;
+  $('#schedulePolicy').textContent =
+    '硬性准则：单批 ≤' + profile.albums_per_batch + ' 本 / ≤' +
+    policy.max_pages_per_batch + ' 页；并发 ' + profile.image_threads + '/' +
+    profile.photo_threads + '；两批至少间隔 ' + policy.min_gap_minutes +
+    ' 分钟；只在 ' + policy.active_start + '–' + policy.active_end +
+    ' 运行；每天 ≤' + profile.batches_per_day + ' 批，本数软额度 ' +
+    profile.albums_per_day + ' 本（超过后自动放缓、每批 1 本）；只接受明确车号或 ≤20 个的小号段，拒绝大范围扫库。';
+  $('#scheduleStats').textContent =
+    '今日 ' + (stats.batches || 0) + '/' + (profile.batches_per_day || policy.max_batches_per_day) + ' 批 · ' +
+    (stats.albums || 0) + '/' + (profile.albums_per_day || policy.max_albums_per_day) + ' 本' +
+    (quota.over ? '（已超软额度，自动放缓）' : '') + ' · ' +
+    (stats.pages || 0) + ' 页' +
+    (data.cooldown_until ? ' · 全局冷却至 ' + data.cooldown_text : '') +
+    ' · ' + schedFmtBytes(flow.bytes || 0) + '/' +
+    (budgetGb > 0 ? budgetGb + ' GB' : '不限');
+  renderSchedTier(data);
+  renderSchedFlow(data);
+  const meta = [];
+  if (data.running) meta.push('正在运行：' + (data.running.name || ''));
+  else if (data.paused) meta.push('调度已暂停');
+  else if (guard.ok) meta.push('调度正常');
+  else meta.push(guard.reason || '等待中');
+  $('#scheduleMeta').textContent = meta.join(' · ');
+  $('#btnSchedulePause').textContent = data.paused ? '恢复调度' : '暂停调度';
+  $('#btnScheduleCooldown').hidden = !data.cooldown_until;
+
+  const list = $('#scheduleList');
+  const tasks = data.tasks || [];
+  if (!tasks.length) {
+    list.innerHTML = '<div class="empty">还没有定时任务。点右上角“新建任务”，按明确车号、收藏夹或订阅追更。</div>';
+    return;
+  }
+  list.innerHTML = tasks.map((task) => {
+    let label = '待运行';
+    let kind = 'idle';
+    if (task.running) { label = '运行中'; kind = 'run'; }
+    else if (task.completed) { label = '已完成'; kind = 'done'; }
+    else if (!task.enabled) { label = '已停用'; kind = 'off'; }
+    else if (task.last_state === 'failed') { label = '上次失败'; kind = 'err'; }
+    else if (task.last_state === 'cancelled') { label = '上次取消'; kind = 'off'; }
+    const last = '上次 ' + (task.last_run_text || '—') + ' · ' + (task.last_state || '未运行') +
+      (task.last_error ? ' · ' + task.last_error : '') +
+      (task.last_note ? ' · ' + task.last_note : '');
+    return '<div class="sched-row" data-sched-id="' + esc(task.id) + '">' +
+      '<div class="sched-main">' +
+        '<div class="sched-title"><b>' + esc(task.name) + '</b>' +
+          '<span class="sched-tag ' + kind + '">' + label + '</span>' +
+          (task.running ? '<span class="sched-tag run">' + task.done + '/' + task.total + ' 页</span>' : '') +
+        '</div>' +
+        '<div class="meta">' + esc(task.source_text) + ' · ' + esc(task.schedule_text) +
+          ' · 单批最多 ' + task.max_albums + ' 本' +
+          (task.enabled ? ' · 下次 ' + (task.next_run_text || '待排期') : '') + '</div>' +
+        '<div class="meta">' + esc(last) + '</div>' +
+      '</div>' +
+      '<div class="row-actions">' +
+        '<button class="btn ghost" data-sched-act="run"' + (task.running ? ' disabled' : '') + '>立即跑</button>' +
+        '<button class="btn ghost" data-sched-act="toggle">' + (task.enabled ? '停用' : '启用') + '</button>' +
+        '<button class="btn ghost" data-sched-act="edit">编辑</button>' +
+        '<button class="btn danger ghost" data-sched-act="delete">删除</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+/* 下载节奏 / 每日流量预算 */
+
+function schedFmtBytes(n) {
+  const value = Number(n) || 0;
+  if (value < 1024) return value + ' B';
+  const units = ['KB', 'MB', 'GB'];
+  let size = value / 1024;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return (size >= 100 ? size.toFixed(0) : size.toFixed(1)) + ' ' + units[index];
+}
+
+function schedTierOf(data, key) {
+  const tiers = data.tiers || [];
+  for (let i = 0; i < tiers.length; i += 1) {
+    if (tiers[i].key === key) return tiers[i];
+  }
+  return null;
+}
+
+function schedVpnText(route) {
+  if (!route) return '';
+  const rule = route.rule || '规则';
+  switch (route.via) {
+    case 'proxy': return 'VPN：命中 ' + rule + ' → 走代理';
+    case 'direct': return 'VPN：直连';
+    case 'off': return 'VPN：未运行';
+    case 'reject': return 'VPN：被拒绝';
+    default: return 'VPN：路由未知';
+  }
+}
+
+function renderSchedTier(data) {
+  const profile = data.profile || {};
+  const tiers = data.tiers || [];
+  const picker = $('#schedTierPicker');
+  if (picker) {
+    picker.innerHTML = tiers.map((tier) =>
+      '<button class="tier-chip' + (tier.key === data.tier ? ' active' : '') + '" data-tier="' + esc(tier.key) + '">' +
+        '<b>' + esc(tier.icon) + ' ' + esc(tier.name) + '</b>' +
+        '<span>' + esc(tier.label) + '</span>' +
+      '</button>'
+    ).join('');
+  }
+
+  const def = schedTierOf(data, profile.base_key || data.tier) || {};
+  const icon = profile.icon || def.icon || '';
+  const name = profile.name || profile.base_name || def.name || '';
+  const gap = Array.isArray(profile.gap) ? profile.gap : [0, 0];
+  const active = $('#schedTierActive');
+  if (active) {
+    let text = '实际生效：' + icon + ' ' + name + '（' +
+      profile.image_threads + '/' + profile.photo_threads + ' 并发，章节间隔 ' +
+      gap[0] + '–' + gap[1] + 's，每批 ≤' + profile.albums_per_batch + ' 本）';
+    if (Number(profile.downgrade) > 0) text += '，已自动降 ' + profile.downgrade + ' 档';
+    const vpn = schedVpnText(data.route);
+    if (vpn) text += '；' + vpn;
+    active.textContent = text;
+  }
+
+  const penalty = Number(data.penalty) || 0;
+  const note = $('#schedTierNote');
+  if (note) {
+    note.textContent = penalty > 0
+      ? '近期命中风控，已额外降 ' + penalty + ' 档'
+      : '越快越容易被机场风控，建议先从轿车/大运开始';
+  }
+
+  const warn = $('#schedTierWarn');
+  if (warn) {
+    const rejected = !!(data.route && data.route.via === 'reject');
+    warn.hidden = !rejected;
+    if (rejected) {
+      warn.textContent = 'VPN 规则把禁漫域名判定为 REJECT（' +
+        (data.route.rule || '规则') + '）：定时任务会被拦下不下载';
+    }
+  }
+}
+
+function renderSchedFlow(data) {
+  const flow = data.flow || {};
+  const bytes = Number(flow.bytes) || 0;
+  const budgetBytes = Number(flow.budget_bytes) || 0;
+  const budgetGb = Number(flow.budget_gb) || 0;
+  const input = $('#schedFlowBudget');
+  if (input) input.value = budgetGb;
+  const meta = $('#schedFlowMeta');
+  if (meta) {
+    meta.textContent = '今日已用 ' + schedFmtBytes(bytes) + ' / ' +
+      (budgetGb > 0 ? budgetGb + ' GB' : '不限');
+  }
+  const bar = $('#schedFlowBar');
+  if (bar) {
+    const percent = budgetBytes > 0 ? Math.min(100, (bytes / budgetBytes) * 100) : 0;
+    bar.style.width = percent + '%';
+    bar.classList.toggle('warn', percent >= 90);
+  }
+}
+
+async function schedPickTier(key) {
+  if (!key) return;
+  if (key === 'fels') {
+    openSchedFelsModal();
+    return;
+  }
+  try {
+    await api('/api/schedule/tier', { tier: key, accept_risk: false });
+    toast('下载节奏已切换', 'ok');
+    await loadSchedule(true);
+  } catch (e) {
+    toast('切换失败：' + e.message, 'err');
+  }
+}
+
+function openSchedFelsModal() {
+  openModal(
+    '<h2>启用闪电档？</h2>' +
+    '<div class="modal-sub">并发更高、间隔更短，被机场判定为爬虫/异常流量的概率明显增加，可能导致限速或封号。这只作提醒，不构成任何担保。</div>' +
+    '<label class="checkline"><input type="checkbox" id="schedFelsRisk"> 我了解风险，仍要启用闪电档</label>' +
+    '<div class="modal-actions">' +
+      '<button class="btn ghost" id="btnSchedFelsCancel">取消</button>' +
+      '<button class="btn primary" id="btnSchedFelsOk">启用</button>' +
+    '</div>'
+  );
+  $('#btnSchedFelsCancel').addEventListener('click', closeModal);
+  $('#btnSchedFelsOk').addEventListener('click', applySchedFels);
+}
+
+async function applySchedFels() {
+  const risk = $('#schedFelsRisk');
+  if (!risk || !risk.checked) {
+    toast('请先勾选风险确认', 'err');
+    return;
+  }
+  try {
+    await api('/api/schedule/tier', { tier: 'fels', accept_risk: true });
+    closeModal();
+    toast('已启用闪电档', 'ok');
+    await loadSchedule(true);
+  } catch (e) {
+    toast('切换失败：' + e.message, 'err');
+  }
+}
+
+async function saveSchedFlowBudget() {
+  const raw = $('#schedFlowBudget').value;
+  const gb = Number(raw);
+  if (String(raw).trim() === '' || !Number.isFinite(gb) || gb < 0 || gb > 2048 || Math.floor(gb) !== gb) {
+    toast('流量预算需为 0–2048 的整数 GB', 'err');
+    return;
+  }
+  try {
+    await api('/api/schedule/flow-budget', { gb });
+    toast('流量预算已保存', 'ok');
+    await loadSchedule(true);
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+}
+
+function syncScheduleForm(type) {
+  $$('#modalContent [data-src]').forEach((box) => {
+    box.hidden = box.dataset.src !== type;
+  });
+  const mode = $('#schedMode').value;
+  $('#schedTimeWrap').hidden = mode === 'interval';
+  $('#schedDaysWrap').hidden = mode !== 'weekly';
+  $('#schedHoursWrap').hidden = mode !== 'interval';
+}
+
+function openScheduleForm(task) {
+  const source = (task && task.source) || { type: 'ids', ids: [] };
+  const schedule = (task && task.schedule) || { mode: 'daily', time: '09:00', days: [] };
+  const type = source.type || 'ids';
+  const isEdit = !!(task && task.id);
+  const idsText = type === 'ids' ? (source.ids || []).join('\n') : '';
+  const albumsText = type === 'watch' ? (source.albums || []).join('\n') : '';
+  openModal(
+    '<h2>' + (isEdit ? '编辑定时任务' : '新建定时任务') + '</h2>' +
+    '<div class="modal-sub">所有定时任务共用硬性安全准则，不能放宽；任务串行执行，命中封禁特征会全局冷却。</div>' +
+    '<div class="form">' +
+      '<label>任务名称<input id="schedName" maxlength="40" value="' + esc((task && task.name) || '') + '" placeholder="例如：追更收藏夹"></label>' +
+      '<label>来源<select id="schedType">' +
+        '<option value="ids"' + (type === 'ids' ? ' selected' : '') + '>明确车号清单</option>' +
+        '<option value="favorites"' + (type === 'favorites' ? ' selected' : '') + '>收藏夹追更</option>' +
+        '<option value="watch"' + (type === 'watch' ? ' selected' : '') + '>订阅本子新章节</option>' +
+      '</select></label>' +
+      '<label>单批最多<input id="schedMax" type="number" min="1" max="5" value="' + esc((task && task.max_albums) || 3) + '"></label>' +
+      '<label>状态<select id="schedEnabled">' +
+        '<option value="1"' + (!task || task.enabled ? ' selected' : '') + '>启用</option>' +
+        '<option value="0"' + (task && !task.enabled ? ' selected' : '') + '>停用</option>' +
+      '</select></label>' +
+      '<label>频率<select id="schedMode">' +
+        '<option value="daily"' + (schedule.mode === 'daily' ? ' selected' : '') + '>每天</option>' +
+        '<option value="weekly"' + (schedule.mode === 'weekly' ? ' selected' : '') + '>每周</option>' +
+        '<option value="interval"' + (schedule.mode === 'interval' ? ' selected' : '') + '>固定间隔</option>' +
+      '</select></label>' +
+      '<label id="schedTimeWrap">执行时间<input id="schedTime" type="time" min="08:00" max="21:50" value="' + esc(schedule.time || '09:00') + '"></label>' +
+      '<label id="schedDaysWrap">星期（1=周一 … 7=周日）<input id="schedDays" value="' + esc((schedule.days || []).map((d) => Number(d) + 1).join(',')) + '" placeholder="1,3,5"></label>' +
+      '<label id="schedHoursWrap">间隔小时<input id="schedHours" type="number" min="6" max="24" value="' + esc(schedule.hours || 12) + '"></label>' +
+      '<div data-src="ids" style="grid-column:1/-1">' +
+        '<label>车号清单（空格或换行；支持小号段 350234-350238，最多 100 项）<textarea class="modal-textarea" id="schedIds" placeholder="123 456 p789&#10;350234-350238">' + esc(idsText) + '</textarea></label>' +
+        '<label>清单跑完后<select id="schedRepeat">' +
+          '<option value="0"' + (!source.repeat ? ' selected' : '') + '>自动停用</option>' +
+          '<option value="1"' + (source.repeat ? ' selected' : '') + '>循环回开头</option>' +
+        '</select></label>' +
+      '</div>' +
+      '<div data-src="favorites" style="grid-column:1/-1">' +
+        '<label>收藏夹文件夹 ID<input id="schedFolder" value="' + esc(source.folder_id || '0') + '"></label>' +
+        '<label>第一次运行<select id="schedFirstRun">' +
+          '<option value="download"' + (source.first_run !== 'baseline' ? ' selected' : '') + '>下载当前收藏</option>' +
+          '<option value="baseline"' + (source.first_run === 'baseline' ? ' selected' : '') + '>只建基线，不下载</option>' +
+        '</select></label>' +
+      '</div>' +
+      '<div data-src="watch" style="grid-column:1/-1">' +
+        '<label>本子车号（最多 20 个，也支持小号段 350234-350238）<textarea class="modal-textarea" id="schedAlbums" placeholder="123 456">' + esc(albumsText) + '</textarea></label>' +
+      '</div>' +
+    '</div>' +
+    '<div class="hint">时间必须在 08:00–21:50；单批页数超过 500 的会自动跳过或留到下一批。</div>' +
+    '<div class="modal-actions"><button class="btn ghost" id="schedCancel">取消</button>' +
+    '<button class="btn primary" id="schedSave">保存</button></div>');
+  $('#schedType').addEventListener('change', (event) => syncScheduleForm(event.target.value));
+  $('#schedMode').addEventListener('change', () => syncScheduleForm($('#schedType').value));
+  $('#schedCancel').addEventListener('click', closeModal);
+  $('#schedSave').addEventListener('click', () => saveScheduleForm(task));
+  syncScheduleForm(type);
+}
+
+async function saveScheduleForm(task) {
+  const type = $('#schedType').value;
+  const source = { type };
+  if (type === 'ids') {
+    source.ids = $('#schedIds').value;
+    source.repeat = $('#schedRepeat').value === '1';
+  } else if (type === 'favorites') {
+    source.folder_id = $('#schedFolder').value.trim() || '0';
+    source.first_run = $('#schedFirstRun').value;
+  } else {
+    source.albums = $('#schedAlbums').value;
+  }
+  const mode = $('#schedMode').value;
+  const schedule = { mode, time: $('#schedTime').value || '09:00', days: [], hours: 12 };
+  if (mode === 'weekly') {
+    schedule.days = $('#schedDays').value.split(/[,，\s]+/).filter(Boolean)
+      .map(Number).map((n) => n - 1);
+  }
+  if (mode === 'interval') schedule.hours = Number($('#schedHours').value) || 12;
+  const payload = {
+    id: (task && task.id) || '',
+    name: $('#schedName').value.trim(),
+    enabled: $('#schedEnabled').value === '1',
+    max_albums: Number($('#schedMax').value) || 3,
+    source,
+    schedule,
+  };
+  const button = $('#schedSave');
+  button.disabled = true;
+  try {
+    await api('/api/schedule/save', payload);
+    closeModal();
+    toast('定时任务已保存', 'ok');
+    await loadSchedule(true);
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function scheduleAction(taskId, action) {
+  try {
+    if (action === 'edit') {
+      const data = state.schedule || await api('/api/schedule');
+      const task = (data.tasks || []).find((item) => item.id === taskId);
+      if (task) openScheduleForm(task);
+      return;
+    }
+    if (action === 'delete') {
+      if (!window.confirm('删除这个定时任务？已下载内容不会删除。')) return;
+      await api('/api/schedule/delete', { id: taskId });
+      toast('定时任务已删除', 'ok');
+    } else if (action === 'run') {
+      await api('/api/schedule/run', { id: taskId });
+      toast('已开始定时批次', 'ok');
+    } else if (action === 'toggle') {
+      const data = state.schedule || await api('/api/schedule');
+      const task = (data.tasks || []).find((item) => item.id === taskId);
+      await api('/api/schedule/toggle', { id: taskId, enabled: task ? !task.enabled : true });
+    }
+    await loadSchedule(true);
+  } catch (e) {
+    toast('操作失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- 事件 */
+
+function handleEvent(event) {
+  switch (event.kind) {
+    case 'log':
+      appendLog(event.text, event.level, event.source);
+      break;
+    case 'task':
+      updateTask(event.task);
+      break;
+    case 'queue':
+      if (event.queue) updateQueue(event.queue);
+      break;
+    case 'repair_scan':
+      if (event.scan) renderRepairScan(event.scan);
+      break;
+    case 'account':
+      renderAccount(event.account);
+      break;
+    case 'memory_refresh': {
+      if (event.type === 'album' && state.detailId === String(event.id)) {
+        if (event.deleted) {
+          $('#modalContent').innerHTML = '<div class="empty">本子可能已下架，已清理旧记忆。</div>';
+          toast('本子可能已下架', 'err');
+        } else if (event.ok && event.data) {
+          renderAlbumDetail(event.data);
+          toast('详情已更新');
+        }
+      } else if (event.type === 'search' && state.lastSearch &&
+                 state.lastSearch.key === event.key && event.ok && event.data) {
+        state.lastSearch.data = event.data;
+        if ($('#tab-search').classList.contains('active')) {
+          renderOnline();
+          toast('搜索结果已更新');
+        }
+      }
+      break;
+    }
+    case 'proxy_scan':
+      renderProxyResults(event.items, event.error);
+      toast(event.items && event.items.length ? '扫描完成' : '没有发现可用代理');
+      break;
+    case 'proxy_apply':
+      if (event.ok) {
+        toast('代理已设置：' + event.value, 'ok');
+        refreshProxyStatus();
+        refreshStatus();
+      } else {
+        toast('代理设置失败：' + event.error, 'err');
+      }
+      break;
+    case 'proxy_test':
+      if (event.ok) toast(event.message, 'ok');
+      else toast('实测失败：' + event.error, 'err');
+      break;
+    case 'vpn_progress': {
+      const pct = Math.max(0, Math.min(100, Number(event.percent) || 0));
+      $('#vpnBar').style.width = pct + '%';
+      if (event.message) $('#vpnHint').textContent = event.message;
+      if (event.stage === 'done') setTimeout(() => refreshVpn(true), 400);
+      break;
+    }
+    case 'vpn':
+      if (event.action === 'install') {
+        vpnSetBusy(false);
+        if (event.ok) {
+          toast('mihomo 内核已安装：' + ((event.status || {}).version || ''), 'ok');
+          renderVpn(event.status || state.vpn || {});
+          refreshVpn(true);
+        } else {
+          toast('安装失败：' + event.error, 'err');
+          refreshVpn(false);
+        }
+      } else if (event.action === 'sub') {
+        if (event.ok) {
+          toast('订阅已更新：' + ((event.subscription || {}).name || ''), 'ok');
+          if (event.status) renderVpn(event.status);
+          refreshVpn(true);
+        } else {
+          toast('订阅失败：' + event.error, 'err');
+        }
+      } else if (event.action === 'start' || event.action === 'stop' || event.action === 'settings') {
+        vpnSetBusy(false);
+        if (event.status) renderVpn(event.status);
+        refreshVpn(true);
+        refreshStatus();
+      } else if (event.action === 'resumed') {
+        toast('VPN 已自动恢复', 'ok');
+        if (event.status) renderVpn(event.status);
+        else refreshVpn(false);
+        refreshStatus();
+        loadVpnNodes();
+      } else if (event.action === 'delays') {
+        if (event.ok) {
+          toast('测速完成');
+          loadVpnNodes();
+        } else {
+          toast('测速失败：' + event.error, 'err');
+        }
+      } else if (event.action === 'select' || event.action === 'mode') {
+        loadVpnNodes();
+      } else if (event.action === 'restarted') {
+        toast('mihomo 已自动重启', 'ok');
+        if (event.status) renderVpn(event.status);
+        else refreshVpn(false);
+        loadVpnNodes();
+      } else if (event.action === 'crashed') {
+        toast('mihomo 意外退出：' + (event.error || ''), 'err');
+        refreshVpn(false);
+      } else if (event.action === 'wintun') {
+        state.vpnWintunBusy = false;
+        const wintunButton = $('#btnVpnWintun');
+        if (wintunButton) {
+          wintunButton.disabled = false;
+          wintunButton.textContent = '下载 wintun.dll';
+        }
+        if (event.ok) {
+          vpnNoticeOnce('vpnWintunNotice', 'wintun.dll 已就绪', 'ok');
+          refreshVpn(false);
+        } else {
+          vpnNoticeOnce('vpnWintunNotice',
+            'wintun.dll 下载失败：' + (event.error || ''), 'err');
+        }
+      } else if (event.action === 'autostart') {
+        if (typeof event.autostart === 'boolean') {
+          const checkbox = $('#vpnAutostart');
+          if (checkbox) checkbox.checked = event.autostart;
+        }
+        if (event.ok === false) {
+          toast('设置开机自启失败：' + (event.error || ''), 'err');
+        } else {
+          vpnNoticeOnce('vpnAutostartNotice',
+            event.autostart ? '已加入开机自启' : '已取消开机自启', 'ok');
+        }
+      } else if (event.action === 'best') {
+        vpnBestNotice(event.selected || event.node || event.name || '');
+        loadVpnNodes();
+      }
+      break;
+    case 'import':
+      updateImportProgress(event.task);
+      break;
+    case 'import_scan':
+      updateImportScanProgress(event.task);
+      break;
+    case 'import_done':
+      updateImportProgress(event.task);
+      if (event.task && event.task.state === 'success') toast('导入完成', 'ok');
+      else toast('导入结束：' + (event.task ? event.task.state : '未知'), 'err');
+      closeModal();
+      loadLibrary();
+      break;
+    case 'translate':
+      loadTranslate(true);
+      break;
+    case 'cover':
+      loadCoverSettings(true);
+      if (state.lastSearch && state.lastSearch.mode === 'online') renderOnline();
+      break;
+    case 'memory':
+      loadMemory(true);
+      break;
+    case 'library_enrich':
+      state.enrichProgress = { done: event.done || 0, total: event.total || 0, failed: event.failed || 0 };
+      if (event.finished) {
+        state.enrichProgress = null;
+        toast(event.failed
+          ? 'TAG 补全结束：成功 ' + (event.done || 0) + ' 个，失败 ' + (event.failed || 0) + ' 个'
+          : 'TAG 补全完成：' + (event.done || 0) + ' 个', event.failed ? 'err' : 'ok');
+        loadLibrary();
+      } else {
+        renderLibrary(state.libraryBase);
+      }
+      break;
+    case 'network':
+      if (event.network) renderNetwork(event.network);
+      if (event.ok) toast('网络测速完成，已应用最快线路', 'ok');
+      else if (event.error) toast('网络测速失败：' + event.error, 'err');
+      loadNetwork(true);
+      break;
+    case 'schedule':
+      loadSchedule(true);
+      break;
+    default:
+      break;
+  }
+}
+
+async function poll() {
+  try {
+    const result = await fetch('/api/events?since=' + state.lastSeq).then((r) => r.json());
+    state.lastSeq = result.seq;
+    (result.events || []).forEach(handleEvent);
+  } catch (e) { /* 服务未就绪 */ }
+}
+
+/* ---------------------------------------------------------------- 绑定 */
+
+function bindUI() {
+  $$('.tab').forEach((tab) => tab.addEventListener('click', () => switchTab(tab.dataset.tab)));
+  $$('.winbtn').forEach((button) => button.addEventListener('click', () => windowAction(button.dataset.win)));
+  $('#statusPill').addEventListener('click', () => {
+    const status = state.status;
+    if (!status) return;
+    const net = status.net_mode || {};
+    const rows = [
+      ['结论', net.label || '—'],
+      ['说明', net.detail || '—'],
+      ['JMComic', net.proxy || '未设置（直连）'],
+      ['系统代理', net.system || '未开启'],
+      ['VPN 内核', net.vpn_running ? '运行中' : '未运行'],
+    ];
+    openModal('<h2>网络状态</h2>' + rows.map(([key, value]) =>
+      '<div class="detail-row"><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>').join(''));
+  });
+
+  $('#btnSearch').addEventListener('click', () => doSearch());
+  $('#btnSearchForce').addEventListener('click', () => doSearch(true));
+  $('#q').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') doSearch();
+  });
+  $('#btnLocal').addEventListener('click', doLocalSearch);
+  $$('#chips .chip[data-rank]').forEach((chip) =>
+    chip.addEventListener('click', () => doRanking(chip.dataset.rank)));
+  $('#chipLibrary').addEventListener('click', () => switchTab('library'));
+
+  $('#searchResults').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-act]');
+    const row = event.target.closest('.result');
+    if (!row) return;
+    if (!button) return;
+    const action = button.dataset.act;
+    if (action === 'detail') showAlbumDetail(row.dataset.id);
+    if (action === 'download') downloadAlbum(row.dataset.id);
+    if (action === 'open') api('/api/open', { rel: row.dataset.rel }).catch((e) => toast(e.message, 'err'));
+    if (action === 'read') openReader(row.dataset.rel);
+  });
+
+  $('#searchResults').addEventListener('change', (event) => {
+    const input = event.target.closest('input[data-pick]');
+    if (!input) return;
+    if (input.checked) state.picked.add(String(input.dataset.pick));
+    else state.picked.delete(String(input.dataset.pick));
+    updateSearchPicked();
+  });
+  $('#searchResults').addEventListener('load', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    img.classList.add('loaded');
+    const box = img.closest('.cover');
+    if (box) box.classList.remove('missing');
+  }, true);
+  $('#searchResults').addEventListener('error', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    const box = img.closest('.cover');
+    if (box) box.classList.add('missing');
+  }, true);
+  $('#searchSelectAll').addEventListener('change', toggleSelectAll);
+  $('#btnSearchClear').addEventListener('click', clearPicked);
+  $('#btnDownloadPicked').addEventListener('click', downloadPicked);
+
+  $('#pager').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-page]');
+    if (button && !button.disabled) gotoPage(Number(button.dataset.page));
+  });
+
+  $('#libraryAdultAgree').addEventListener('change', updateLibraryGate);
+  $('#btnLibraryEnter').addEventListener('click', confirmLibraryEntry);
+
+  $('#libraryGrid').addEventListener('change', (event) => {
+    const input = event.target.closest('[data-pick]');
+    if (!input) return;
+    if (input.checked) state.selected.add(input.dataset.pick);
+    else state.selected.delete(input.dataset.pick);
+    updateLibrarySelection();
+  });
+
+  $('#libraryGrid').addEventListener('click', (event) => {
+    const badge = event.target.closest('[data-tag-name]');
+    if (badge) {
+      toggleLibTag(state.tagKeys[badge.dataset.tagName] || '');
+      return;
+    }
+    const button = event.target.closest('[data-act]');
+    const card = event.target.closest('.album');
+    if (!card) return;
+    const rel = card.dataset.rel;
+    if (event.target.closest('.pick')) return;
+    if (!button) {
+      openReader(rel);
+      return;
+    }
+    if (button.dataset.act === 'read') openReader(rel);
+    if (button.dataset.act === 'open') api('/api/open', { rel }).catch((e) => toast(e.message, 'err'));
+    if (button.dataset.act === 'export') showExport(rel);
+  });
+
+  $('#libSelectAll').addEventListener('change', (event) => {
+    state.selected.clear();
+    if (event.target.checked) libVisible().forEach((item) => state.selected.add(item.rel));
+    updateLibrarySelection();
+  });
+  $('#btnLibImport').addEventListener('click', openImportModal);
+  $('#btnLibAppendIds').addEventListener('click', appendLibraryIds);
+  $('#btnLibRename').addEventListener('click', renameSelected);
+  $('#btnLibRepair').addEventListener('click', repairSelected);
+  $('#btnLibDelete').addEventListener('click', deleteSelected);
+  $('#btnLibMkdir').addEventListener('click', () => promptModal(
+    '新建文件夹', '在下载根目录创建', '',
+    async (name) => {
+      await api('/api/library/mkdir', { parent: '', name });
+      toast('已创建：' + name, 'ok');
+      await loadLibrary();
+    }));
+  $('#btnLibRefresh').addEventListener('click', loadLibrary);
+  $('#btnOpenDownloads').addEventListener('click', () =>
+    api('/api/open', {}).catch((e) => toast(e.message, 'err')));
+  $('#btnOpenDownloads2').addEventListener('click', () =>
+    api('/api/open', {}).catch((e) => toast(e.message, 'err')));
+
+  /* 本地库：关键词筛选、排序、TAG 面板 */
+  const libQuery = $('#libQuery');
+  if (libQuery) {
+    libQuery.addEventListener('input', () => {
+      state.libFilter.q = libQuery.value;
+      renderLibrary(state.libraryBase);
+    });
+  }
+  const libSort = $('#libSort');
+  if (libSort) libSort.addEventListener('change', () => setLibSort(libSort.value));
+  const libOrder = $('#libOrder');
+  if (libOrder) libOrder.addEventListener('click', toggleLibOrder);
+  const btnLibTags = $('#btnLibTags');
+  if (btnLibTags) {
+    btnLibTags.addEventListener('click', () => {
+      state.libFilter.tagsOpen = !state.libFilter.tagsOpen;
+      syncLibSortUI();
+    });
+  }
+  const libTagGroups = $('#libTagGroups');
+  if (libTagGroups) {
+    libTagGroups.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-tag-key]');
+      if (chip) toggleLibTag(chip.dataset.tagKey);
+    });
+  }
+  const libTagClear = $('#libTagClear');
+  if (libTagClear) {
+    libTagClear.addEventListener('click', () => {
+      state.libFilter.tags = [];
+      renderLibrary(state.libraryBase);
+    });
+  }
+  const btnLibEnrich = $('#btnLibEnrich');
+  if (btnLibEnrich) btnLibEnrich.addEventListener('click', () => enrichLibrary(0));
+
+  /* 搜索页：热门 TAG 快捷 chips + 输入联想 */
+  const tagChips = $('#tagChips');
+  if (tagChips) {
+    tagChips.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-tag]');
+      if (!chip) return;
+      $('#searchType').value = 'tag';
+      $('#q').value = chip.dataset.tag;
+      syncTagDatalist();
+      switchTab('search');
+      doSearch();
+    });
+  }
+  const searchType = $('#searchType');
+  if (searchType) searchType.addEventListener('change', syncTagDatalist);
+
+  $('#btnDownload').addEventListener('click', startDownload);
+  $('#downloadIds').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') startDownload();
+  });
+  $('#btnCancel').addEventListener('click', cancelDownload);
+  $('#btnClearQueue').addEventListener('click', clearQueue);
+  if ($('#btnRepairScan')) $('#btnRepairScan').addEventListener('click', startRepairScan);
+  if ($('#btnRepairScanStop')) $('#btnRepairScanStop').addEventListener('click', stopRepairScan);
+  $('#queueList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-cancel-qid]');
+    if (button) cancelQueued(button.dataset.cancelQid);
+  });
+
+  $('#btnScheduleNew').addEventListener('click', () => openScheduleForm(null));
+  $('#btnScheduleRefresh').addEventListener('click', () => loadSchedule(false));
+  $('#btnSchedulePause').addEventListener('click', async () => {
+    const paused = !!(state.schedule && state.schedule.paused);
+    try {
+      await api('/api/schedule/pause', { value: !paused });
+      toast(!paused ? '调度已暂停' : '调度已恢复', 'ok');
+      await loadSchedule(true);
+    } catch (e) {
+      toast('操作失败：' + e.message, 'err');
+    }
+  });
+  $('#btnScheduleCooldown').addEventListener('click', async () => {
+    try {
+      await api('/api/schedule/clear-cooldown', {});
+      toast('已清除全局冷却，请确认网络/代理已恢复', 'ok');
+      await loadSchedule(true);
+    } catch (e) {
+      toast('操作失败：' + e.message, 'err');
+    }
+  });
+  $('#scheduleList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sched-act]');
+    const row = event.target.closest('[data-sched-id]');
+    if (button && row) scheduleAction(row.dataset.schedId, button.dataset.schedAct);
+  });
+  $('#schedTierPicker').addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-tier]');
+    if (chip) schedPickTier(chip.dataset.tier);
+  });
+  $('#btnSchedFlowSave').addEventListener('click', saveSchedFlowBudget);
+  $('#schedFlowBudget').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') saveSchedFlowBudget();
+  });
+
+  $('#btnVpnInstall').addEventListener('click', vpnInstall);
+  $('#btnVpnStart').addEventListener('click', vpnStart);
+  $('#btnVpnStop').addEventListener('click', vpnStop);
+  $('#btnVpnOpen').addEventListener('click', () =>
+    api('/api/vpn/open', {}).catch((e) => toast(e.message, 'err')));
+  $('#btnVpnSub').addEventListener('click', vpnSaveSubscription);
+  $('#vpnSubUrl').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') vpnSaveSubscription();
+  });
+  $('#btnVpnMode').addEventListener('click', vpnSetMode);
+  $('#btnVpnRefreshNodes').addEventListener('click', loadVpnNodes);
+  $('#btnVpnDelays').addEventListener('click', vpnDelays);
+  $('#vpnGroups').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-vpn-node]');
+    if (button) vpnSelectNode(button.dataset.vpnGroup, button.dataset.vpnNode);
+  });
+  $('#btnVpnUseJm').addEventListener('click', () => vpnApplyJmcomic('on'));
+  $('#btnVpnResetJm').addEventListener('click', () => vpnApplyJmcomic('off'));
+  $('#btnVpnDiagnose').addEventListener('click', vpnDiagnose);
+  $('#btnVpnDiagCopy').addEventListener('click', vpnDiagCopy);
+  $('#btnVpnLog').addEventListener('click', openVpnLog);
+  $('#btnVpnWintun').addEventListener('click', vpnWintun);
+  $('#btnVpnPaste').addEventListener('click', vpnPasteOpen);
+  $('#btnVpnPasteSave').addEventListener('click', vpnPasteImport);
+  $('#btnVpnPasteCancel').addEventListener('click', vpnPasteClose);
+  $('#btnVpnAutoSave').addEventListener('click', vpnSaveAutoUpdate);
+  $('#btnVpnBest').addEventListener('click', vpnBest);
+  $('#vpnNodeSearch').addEventListener('input', () => renderVpnGroups());
+  $('#vpnNodeSort').addEventListener('change', () => renderVpnGroups());
+  $('#vpnBackupList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-vpn-restore]');
+    if (button) vpnRestore(button.dataset.vpnRestore);
+  });
+  $('#vpnAutostart').addEventListener('change', (event) => vpnSetAutostart(event.target.checked));
+  $('#vpnTunToggle').addEventListener('change', async (event) => {
+    if (state.vpn && state.vpn.running) {
+      event.target.checked = !!state.vpn.tun;
+      return;
+    }
+    try {
+      const result = await api('/api/vpn/settings', { tun: event.target.checked });
+      if (result.status) renderVpn(result.status);
+    } catch (e) {
+      toast('保存 TUN 设置失败：' + e.message, 'err');
+      refreshVpn(false);
+    }
+  });
+  $('#vpnSysToggle').addEventListener('change', async (event) => {
+    if (!state.vpn || !state.vpn.running) {
+      try {
+        const result = await api('/api/vpn/settings', { system_proxy: event.target.checked });
+        if (result.status) renderVpn(result.status);
+      } catch (e) {
+        toast('保存系统代理设置失败：' + e.message, 'err');
+        refreshVpn(false);
+      }
+      return;
+    }
+    try {
+      const result = await api('/api/vpn/system-proxy', { enabled: event.target.checked });
+      if (result.status) renderVpn(result.status);
+      toast(event.target.checked ? '系统代理已开启' : '系统代理已关闭', 'ok');
+    } catch (e) {
+      toast('设置系统代理失败：' + e.message, 'err');
+      refreshVpn(false);
+    }
+  });
+
+  $('#btnProxyScan').addEventListener('click', proxyScan);
+  $('#btnProxyTest').addEventListener('click', proxyTest);
+  $('#btnProxySystem').addEventListener('click', () => proxyApply('system'));
+  $('#btnProxyOff').addEventListener('click', () => proxyApply('off'));
+  $('#btnProxyApply').addEventListener('click', () => proxyApply($('#proxyInput').value));
+  $('#proxyInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') proxyApply($('#proxyInput').value);
+  });
+  $('#proxyResults').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-proxy]');
+    if (button) proxyApply(button.dataset.proxy);
+  });
+
+  const settingsNav = $('#settingsNav');
+  if (settingsNav) {
+    settingsNav.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-settings-group]');
+      if (button) switchSettingsGroup(button.dataset.settingsGroup);
+    });
+  }
+  switchSettingsGroup(state.settingsGroup, { refresh: false });
+
+  $('#btnAccountSave').addEventListener('click', saveAccount);
+  $('#btnAccountLogin').addEventListener('click', loginAccount);
+  $('#btnAccountCheckin').addEventListener('click', checkinAccount);
+  $('#btnAccountLogout').addEventListener('click', logoutAccount);
+  $('#btnAccountClear').addEventListener('click', clearAccount);
+  $('#accountAuto').addEventListener('change', (event) => setAutoLogin(event.target.checked));
+  $('#accountAutoCheckin').addEventListener('change', (event) => setAutoCheckin(event.target.checked));
+  $('#accountPass').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') saveAccount();
+  });
+
+  $('#translateEnabled').addEventListener('change', (event) => setTranslateEnabled(event.target.checked));
+  $('#btnTranslateRefresh').addEventListener('click', () => loadTranslate(false));
+  $('#coverEnabled').addEventListener('change', (event) => setCoverEnabled(event.target.checked));
+  $('#btnCoverRefresh').addEventListener('click', () => loadCoverSettings(false));
+  $('#memoryEnabled').addEventListener('change', (event) => setMemoryEnabled(event.target.checked));
+  $('#btnMemoryLimits').addEventListener('click', saveMemoryLimits);
+  $('#btnMemoryRefresh').addEventListener('click', () => loadMemory(false));
+  $('#btnMemoryClear').addEventListener('click', clearMemory);
+  $('#btnNetworkOptimize').addEventListener('click', optimizeNetwork);
+  $('#btnNetworkRefresh').addEventListener('click', () => loadNetwork(false));
+  $('#btnNetworkApplyManual').addEventListener('click', applyNetworkManual);
+  $('#btnNetworkResetManual').addEventListener('click', resetNetworkManual);
+
+  const libraryCoverToggle = $('#setLibraryCover');
+  if (libraryCoverToggle) libraryCoverToggle.checked = state.libraryCover !== false;
+  $('#setLibraryCover').addEventListener('change', (event) => setLibraryCover(event.target.checked));
+  $('#btnSaveSettings').addEventListener('click', saveSettings);
+  $('#btnOpenOption').addEventListener('click', () =>
+    api('/api/open', { kind: 'option' }).catch((e) => toast(e.message, 'err')));
+  $('#btnOpenExport').addEventListener('click', () =>
+    api('/api/open', { kind: 'export' }).catch((e) => toast(e.message, 'err')));
+
+  $('#btnToggleConsole').addEventListener('click', () => {
+    const consoleBox = $('#console');
+    consoleBox.classList.toggle('collapsed');
+    $('#btnToggleConsole').textContent = consoleBox.classList.contains('collapsed') ? '展开' : '收起';
+  });
+  $('#logFilter').addEventListener('change', (event) => {
+    state.logFilter = event.target.value;
+    applyLogFilter();
+  });
+  $('#btnOpenLog').addEventListener('click', () =>
+    api('/api/logs/open', {}).catch((e) => toast(e.message, 'err')));
+  $('#btnLoadHistory').addEventListener('click', async () => {
+    try {
+      const result = await api('/api/logs/tail?lines=120');
+      if (!result.lines.length) { toast('日志文件为空', 'err'); return; }
+      appendLog('---- 载入历史日志（' + result.lines.length + ' 行）----', 'info', 'file');
+      result.lines.forEach((line) => {
+        const match = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[(DEBUG|INFO|WARNING|ERROR)\] \[([^\]]+)\] \[([^\]]+)\] ([^:]+): (.*)$/);
+        if (match) {
+          appendLog(match[6], match[2].toLowerCase(), match[5], match[1].slice(11));
+        } else {
+          appendLog(line.trim(), 'info', 'file');
+        }
+      });
+      toast('已载入 ' + result.lines.length + ' 行历史', 'ok');
+    } catch (e) {
+      toast('载入失败：' + e.message, 'err');
+    }
+  });
+  $('#btnCopyLog').addEventListener('click', () => {
+    const text = $$('#logs .line').filter((line) => !line.hidden)
+      .map((line) => line.innerText).join('\n');
+    if (!text) toast('没有可复制的日志', 'err');
+    else copyText(text);
+  });
+  $('#btnClearLog').addEventListener('click', () => {
+    $('#logs').innerHTML = '';
+    updateLogCount();
+  });
+  $('#btnApplyLogLevel').addEventListener('click', applyLogLevel);
+  $('#btnOpenLogDir').addEventListener('click', () =>
+    api('/api/logs/open', {}).catch((e) => toast(e.message, 'err')));
+  $('#btnDiagnostics').addEventListener('click', showDiagnostics);
+
+  $('#btnReaderClose').addEventListener('click', closeReader);
+  $('#btnReaderMode').addEventListener('click', toggleReaderMode);
+  $('#btnReaderFolder').addEventListener('click', () =>
+    api('/api/open', { rel: state.reader.album }).catch((e) => toast(e.message, 'err')));
+
+  $('#modalClose').addEventListener('click', closeModal);
+  $('#modal').addEventListener('click', (event) => {
+    if (event.target === $('#modal')) closeModal();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      $('#q').focus();
+    }
+    if (event.key === 'Escape') {
+      closeModal();
+      closeReader();
+    }
+  });
+}
+
+async function init() {
+  bindUI();
+  try {
+    const status = await api('/api/status');
+    renderStatus(status);
+    state.lastSeq = status.seq || 0;
+    updateTask(status.task);
+    await Promise.all([loadLibrary(), loadLibraryTags(), loadSettings(), loadAccount(true), loadTranslate(true),
+      loadCoverSettings(true), loadNetwork(true), loadMemory(true), refreshProxyStatus(),
+      refreshVpn(false), loadSchedule(true), refreshRepairScan()]);
+    appendLog('HUD 已就绪：jmcomic ' + status.jmcomic + ' · ' + status.base_dir, 'info');
+  } catch (e) {
+    appendLog('连接后端失败：' + e.message, 'error');
+    toast('连接后端失败：' + e.message, 'err');
+  }
+  setInterval(poll, 700);
+  setInterval(refreshStatus, 12000);
+  setInterval(() => {
+    if ($('#tab-schedule').classList.contains('active')) loadSchedule(true);
+  }, 4000);
+  setInterval(() => {
+    if ($('#tab-vpn').classList.contains('active')) refreshVpn(false);
+  }, 5000);
+}
+
+init();

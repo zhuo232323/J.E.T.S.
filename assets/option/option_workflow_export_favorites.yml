@@ -1,0 +1,27 @@
+# 登录账号：从 GitHub Actions 的 secrets / 手动输入读取。收藏夹导出插件会用这个账号自动登录
+auth:
+  username: ${JM_USERNAME}
+  password: ${JM_PASSWORD}
+
+client:
+  impl: api
+  domain:
+    html: [ jmcomic1.me, jmcomic.me ]
+
+# 插件配置
+plugins:
+  main:
+    - plugin: favorite_folder_export
+      log: false
+      kwargs:
+        zip_enable: true
+        zip_filepath: ${ZIP_FP}
+        zip_password: ${ZIP_PASSWORD}
+
+    - plugin: send_qq_email # 发送邮件，如果未配置下面的前3个环境变量则不会发送。
+      kwargs:
+        msg_from: ${EMAIL_FROM}
+        msg_to: ${EMAIL_TO}
+        password: ${EMAIL_PASS}
+        title: ${EMAIL_TITLE}
+        content: ${EMAIL_CONTENT}

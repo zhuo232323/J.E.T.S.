@@ -1,0 +1,4 @@
+# 本地搜索翻译（可选功能）运行库
+# 安装：.venv\Scripts\python.exe -m pip install -r hud\translate_requirements.txt
+ctranslate2==4.9.1
+sentencepiece==0.2.3

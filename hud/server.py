@@ -1,0 +1,483 @@
+# -*- coding: utf-8 -*-
+"""JMComic HUD 本地 HTTP 服务：静态页面 + JSON API + 图片/缩略图。"""
+import hashlib
+import json
+import logging
+import mimetypes
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import core, logging_setup
+
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    app = None  # type: core.HudApp
+    logger = logging.getLogger("jmhud.http")
+
+    # ---------- 基础响应
+
+    def _send(self, status, body=b"", content_type="application/json; charset=utf-8",
+              cache=False, etag=None):
+        self._status = status
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        cache_control = "public, max-age=86400" if cache else "no-cache"
+        if etag:
+            if status == 200 and self.headers.get("If-None-Match") == etag:
+                self._status = 304
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_control)
+                self.end_headers()
+                return
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control if cache or etag else "no-store")
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _json(self, data, status=200):
+        self._send(status, json.dumps(core.jsonable(data), ensure_ascii=False))
+
+    def _error(self, message, status=400):
+        self._json({"ok": False, "error": str(message)}, status)
+
+    def _file(self, path, content_type=None, cache=False):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            self._error("文件不存在", 404)
+            return
+        content_type = content_type or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        self._send(200, data, content_type, cache,
+                   etag='"%s"' % hashlib.sha1(data).hexdigest()[:16])
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("请求体不是合法 JSON")
+
+    # ---------- 路由
+
+    def do_GET(self):
+        started = time.time()
+        self._status = 200
+        path = self.path
+        token = logging_setup.set_request_id(logging_setup.new_request_id())
+        try:
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
+            query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            if path.startswith("/api/"):
+                return self._api_get(path, query)
+            return self._static(path)
+        except BrokenPipeError:
+            pass
+        except (ValueError, core.VpnError) as e:
+            self.logger.warning("请求参数错误 %s %s: %s", "GET", path, e)
+            self._error(str(e), 400)
+        except Exception as e:  # noqa: BLE001
+            self.logger.exception("GET %s 未处理异常", path)
+            self._error("%s: %s" % (type(e).__name__, e), 500)
+        finally:
+            self._log_request("GET", path, started)
+            logging_setup.reset_request_id(token)
+
+    def do_POST(self):
+        started = time.time()
+        self._status = 200
+        path = self.path
+        token = logging_setup.set_request_id(logging_setup.new_request_id())
+        try:
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
+            body = self._body()
+            return self._api_post(path, body)
+        except BrokenPipeError:
+            pass
+        except (ValueError, core.VpnError) as e:
+            self.logger.warning("请求参数错误 %s %s: %s", "POST", path, e)
+            self._error(str(e), 400)
+        except Exception as e:  # noqa: BLE001
+            self.logger.exception("POST %s 未处理异常", path)
+            self._error("%s: %s" % (type(e).__name__, e), 500)
+        finally:
+            self._log_request("POST", path, started)
+            logging_setup.reset_request_id(token)
+
+    def _static(self, path):
+        if path in ("/", "/index.html"):
+            return self._file(core.WEB_DIR / "index.html")
+        name = path.lstrip("/")
+        target = (core.WEB_DIR / name).resolve()
+        if core.WEB_DIR.resolve() not in target.parents and target != core.WEB_DIR.resolve():
+            self._error("非法路径", 404)
+            return
+        if target.is_file():
+            content_type = STATIC_TYPES.get(target.suffix.lower())
+            return self._file(target, content_type)
+        self._error("未找到", 404)
+
+    def _api_get(self, path, query):
+        app = self.app
+        if path == "/api/status":
+            return self._json(app.status())
+        if path == "/api/events":
+            since = int(query.get("since") or 0)
+            return self._json({"seq": app.events.seq, "events": app.events.since(since)})
+        if path == "/api/library":
+            return self._json(app.library(
+                query.get("sort", "time"), query.get("order", ""),
+                query.get("tag", ""), query.get("q", "")))
+        if path == "/api/tags":
+            return self._json(app.library_tags(
+                query.get("q", ""), query.get("limit", 12)))
+        if path == "/api/download/queue":
+            return self._json({"ok": True, **app.queue_snapshot()})
+        if path == "/api/repair/scan":
+            return self._json({"ok": True, "scan": app.repair_scan_status()})
+        if path == "/api/chapters":
+            return self._json(app.chapters(query.get("rel", "")))
+        if path == "/api/pages":
+            return self._json(app.pages(query.get("rel", "")))
+        if path == "/api/thumb":
+            target = app.thumb(query.get("path", ""), query.get("w", 360))
+            return self._file(target, "image/jpeg", cache=True)
+        if path == "/api/cover":
+            try:
+                target = app.cover(query.get("id", ""), query.get("w", 96))
+            except ValueError as e:
+                return self._error(str(e), 404)
+            return self._file(target, "image/jpeg", cache=True)
+        if path == "/api/image":
+            target = app._resolve(query.get("path", ""))
+            if not target.is_file():
+                return self._error("图片不存在", 404)
+            return self._file(target)
+        if path == "/api/settings":
+            return self._json(app.settings())
+        if path == "/api/account":
+            return self._json(app.account_status())
+        if path == "/api/translate":
+            return self._json(app.translate_status())
+        if path == "/api/cover/settings":
+            return self._json(app.cover_status())
+        if path == "/api/memory":
+            return self._json(app.memory_status())
+        if path == "/api/network":
+            return self._json(app.network_status())
+        if path == "/api/schedule":
+            if app.schedule is None:
+                return self._error("定时任务模块未启用", 503)
+            return self._json(app.schedule.status())
+        if path == "/api/proxy/status":
+            return self._json(app.proxy_status())
+        if path == "/api/vpn/status":
+            return self._json(app.vpn_status())
+        if path == "/api/vpn/nodes":
+            return self._json(app.vpn_nodes())
+        if path == "/api/vpn/diagnose":
+            return self._json(app.vpn_diagnose())
+        if path == "/api/vpn/log":
+            return self._json(app.vpn_log(query.get("lines", 200)))
+        if path == "/api/vpn/backup":
+            return self._json(app.vpn_backups())
+        if path == "/api/logs/tail":
+            return self._json(app.log_tail(query.get("lines", 200)))
+        if path == "/api/logs/level":
+            return self._json({"level": app.status().get("log_level")})
+        return self._error("未知接口", 404)
+
+    def _api_post(self, path, body):
+        app = self.app
+        if path == "/api/search":
+            return self._json({"ok": True, "data": app.search(
+                body.get("query", ""),
+                body.get("type", "site"),
+                body.get("page", 1),
+                body.get("order", "mr"),
+                body.get("time", "a"),
+                body.get("category", "0"),
+                body.get("sub_category"),
+                bool(body.get("force", False)),
+            )})
+        if path == "/api/ranking":
+            return self._json({"ok": True, "data": app.ranking(
+                body.get("time", "w"), body.get("order", "mv"),
+                body.get("category", "0"), body.get("page", 1),
+            )})
+        if path == "/api/local":
+            return self._json({"ok": True, "data": app.search_local(body.get("query", ""))})
+        if path == "/api/library/enrich":
+            return self._json(app.enrich_library(body.get("limit", 6)))
+        if path == "/api/album":
+            return self._json({"ok": True, "data": app.album(
+                body.get("id", ""), bool(body.get("force", False)))})
+        if path == "/api/download":
+            result = app.start_download(body.get("ids", ""))
+            return self._json({"ok": True, "task": result["task"],
+                               "position": result["position"],
+                               "tasks": result.get("tasks") or [],
+                               "count": result.get("count", 1),
+                               "queue": result["queue"]})
+        if path == "/api/library/repair":
+            result = app.start_repair(body.get("rels") or [])
+            return self._json({"ok": True, "task": result["task"],
+                               "position": result["position"],
+                               "tasks": result.get("tasks") or [],
+                               "count": result.get("count", 1),
+                               "queue": result["queue"]})
+        if path == "/api/repair/scan":
+            return self._json({"ok": True,
+                               "scan": app.start_repair_scan(
+                                   bool(body.get("auto_queue", True)))})
+        if path == "/api/repair/scan/cancel":
+            return self._json({"ok": True, "scan": app.cancel_repair_scan()})
+        if path == "/api/download/queue":
+            return self._json({"ok": True, **app.queue_snapshot()})
+        if path == "/api/download/cancel":
+            result = app.cancel_download(body.get("id") or None)
+            return self._json({"ok": True, **result})
+        if path == "/api/download/clear":
+            return self._json({"ok": True, **app.clear_queue()})
+        if path == "/api/cancel":
+            return self._json({"ok": True, **app.cancel_download()})
+        if path == "/api/proxy/scan":
+            app.proxy_scan_async()
+            return self._json({"ok": True})
+        if path == "/api/proxy/apply":
+            app.proxy_apply_async(body.get("value", ""))
+            return self._json({"ok": True})
+        if path == "/api/proxy/test":
+            app.proxy_test_async()
+            return self._json({"ok": True})
+        if path == "/api/vpn/install":
+            return self._json(app.vpn_install_async(
+                body.get("version", ""), body.get("mirror", ""), body.get("force", False)))
+        if path == "/api/vpn/start":
+            return self._json({"ok": True, "status": app.vpn_start(
+                body.get("tun"), body.get("system_proxy"))})
+        if path == "/api/vpn/stop":
+            return self._json({"ok": True, "status": app.vpn_stop()})
+        if path == "/api/vpn/sub":
+            return self._json(app.vpn_set_subscription_async(body.get("source", "")))
+        if path == "/api/vpn/delays":
+            return self._json(app.vpn_delays_async(body.get("group", "")))
+        if path == "/api/vpn/select":
+            return self._json({"ok": True, "data": app.vpn_select(
+                body.get("group", ""), body.get("node", ""))})
+        if path == "/api/vpn/mode":
+            return self._json({"ok": True, "data": app.vpn_set_mode(body.get("mode", ""))})
+        if path == "/api/vpn/settings":
+            return self._json({"ok": True, "status": app.vpn_save_settings(body)})
+        if path == "/api/vpn/system-proxy":
+            return self._json({"ok": True, "status": app.vpn_set_system_proxy(
+                body.get("enabled", True))})
+        if path == "/api/vpn/jmcomic":
+            return self._json(app.vpn_apply_jmcomic(body.get("action", "on")))
+        if path == "/api/vpn/open":
+            return self._json(app.vpn_open_dir())
+        if path == "/api/vpn/restore":
+            return self._json(app.vpn_restore(body.get("name", "")))
+        if path == "/api/vpn/best":
+            return self._json(app.vpn_best_async(body.get("group", "")))
+        if path == "/api/vpn/wintun":
+            return self._json(app.vpn_install_wintun_async())
+        if path == "/api/vpn/autostart":
+            return self._json(app.vpn_set_autostart(bool(body.get("enabled", True))))
+        if path == "/api/account/save":
+            password = body.get("password")
+            if password is not None and str(password) == "":
+                password = None
+            result = app.save_account(
+                body.get("username"), password, body.get("auto_login"))
+            return self._json({"ok": True, **result})
+        if path == "/api/account/login":
+            return self._json({"ok": True, "account": app.login(
+                body.get("force", True))})
+        if path == "/api/account/logout":
+            return self._json({"ok": True, "account": app.logout()})
+        if path == "/api/account/clear":
+            return self._json({"ok": True, "account": app.clear_account()})
+        if path == "/api/account/auto-login":
+            return self._json({"ok": True, "account": app.set_auto_login(
+                body.get("enabled", True))})
+        if path == "/api/account/checkin":
+            result = app.checkin_now()
+            return self._json({"ok": True, "checkin": result,
+                               "account": app.account_status()})
+        if path == "/api/account/auto-checkin":
+            status = app.set_auto_checkin(body.get("enabled", True))
+            return self._json({"ok": True, "checkin": status,
+                               "account": app.account_status()})
+        if path == "/api/translate/settings":
+            return self._json({"ok": True, "translate": app.set_translate_enabled(
+                body.get("enabled", False))})
+        if path == "/api/translate":
+            return self._json({"ok": True, "translations": app.translate_texts(
+                body.get("texts") or [])})
+        if path == "/api/cover/settings":
+            return self._json({"ok": True, "cover": app.set_cover_enabled(
+                body.get("enabled", False))})
+        if path == "/api/memory/settings":
+            return self._json({"ok": True, "memory": app.set_memory_enabled(
+                body.get("enabled", True))})
+        if path == "/api/memory/limits":
+            return self._json({"ok": True, "memory": app.set_memory_limits(
+                body.get("max_albums"), body.get("max_searches"),
+                body.get("max_covers"), body.get("max_failures"))})
+        if path == "/api/memory/clear":
+            return self._json({"ok": True, "memory": app.clear_memory()})
+        if path == "/api/network/optimize":
+            return self._json({"ok": True, "network": app.optimize_network_async()})
+        if path == "/api/network/manual":
+            if body.get("reset"):
+                network = app.set_network_manual(reset=True)
+            else:
+                network = app.set_network_manual(
+                    body.get("api"), body.get("image"))
+            return self._json({"ok": True, "network": network})
+        if path == "/api/settings":
+            return self._json({"ok": True, "settings": app.save_settings(
+                body.get("impl"), body.get("image"), body.get("photo"),
+                body.get("import_max"), body.get("append_id"),
+                body.get("library_cover"))})
+        if path == "/api/prefs":
+            return self._json({"ok": True, **app.save_prefs(body)})
+        if path.startswith("/api/schedule/"):
+            if app.schedule is None:
+                return self._error("定时任务模块未启用", 503)
+            action = path[len("/api/schedule/"):]
+            if action == "save":
+                return self._json({"ok": True, "task": app.schedule.save_task(body)})
+            if action == "delete":
+                return self._json(app.schedule.delete_task(str(body.get("id") or "")))
+            if action == "toggle":
+                return self._json({"ok": True, "task": app.schedule.toggle_task(
+                    str(body.get("id") or ""), body.get("enabled", True))})
+            if action == "run":
+                return self._json(app.schedule.run_now(str(body.get("id") or "")))
+            if action == "pause":
+                return self._json(app.schedule.set_paused(body.get("value", True)))
+            if action == "clear-cooldown":
+                return self._json(app.schedule.clear_cooldown())
+            if action == "reset-stats":
+                return self._json(app.schedule.reset_stats())
+            if action == "tier":
+                return self._json(app.schedule.set_tier(
+                    str(body.get("tier") or ""), bool(body.get("accept_risk"))))
+            if action == "flow-budget":
+                return self._json(app.schedule.set_flow_budget(body.get("gb")))
+            return self._error("未知接口", 404)
+        if path == "/api/library/rename":
+            return self._json(app.rename_library(body.get("rel", ""), body.get("name", "")))
+        if path == "/api/library/delete":
+            return self._json(app.delete_library(body.get("rels") or []))
+        if path == "/api/library/mkdir":
+            return self._json(app.mkdir_library(body.get("parent", ""), body.get("name", "")))
+        if path == "/api/library/reveal":
+            return self._json(app.reveal_library(body.get("rel", "")))
+        if path == "/api/library/append-ids":
+            return self._json({"ok": True,
+                               "result": app.append_library_ids(body.get("rels") or [])})
+        if path == "/api/library/import/pick":
+            return self._json(app.pick_folder())
+        if path == "/api/library/import/scan":
+            return self._json(app.analyze_imports(
+                body.get("paths") or [], body.get("smart", True)))
+        if path == "/api/library/import/run":
+            return self._json({"ok": True, "task": app.start_import(
+                body.get("paths") or [], body.get("items"),
+                body.get("smart", True), body.get("skip_existing", True))})
+        if path == "/api/open":
+            return self._json(app.open_path(body.get("rel"), body.get("kind", "downloads")))
+        if path == "/api/window":
+            return self._json(app.window_action(body.get("action"), body.get("value")))
+        if path == "/api/logs/open":
+            return self._json(app.open_logs())
+        if path == "/api/logs/level":
+            return self._json(app.set_log_level(body.get("level")))
+        if path == "/api/diagnostics":
+            return self._json(app.diagnostics())
+        if path == "/api/postprocess":
+            return self._json(app.postprocess(body.get("rel", ""), body.get("kind", "zip")))
+        return self._error("未知接口", 404)
+
+    def _log_request(self, method, path, started):
+        status = getattr(self, "_status", 0) or 0
+        duration = (time.time() - started) * 1000
+        path = path or self.path
+        if status >= 500:
+            level = logging.ERROR
+        elif status >= 400:
+            level = logging.WARNING
+        elif path.startswith("/api/") and not path.startswith(("/api/events", "/api/status")):
+            level = logging.INFO
+        else:
+            level = logging.DEBUG
+        self.logger.log(level, "%s %s -> %s (%.0fms)", method, path, status, duration)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+class _Httpd(ThreadingHTTPServer):
+    """客户端提前断开（WebView2 复用连接时很常见）不算服务端错误，不打印堆栈。"""
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+class Server:
+    def __init__(self, app):
+        self.app = app
+        self.httpd = _Httpd(("127.0.0.1", 0), self._handler_class())
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def _handler_class(self):
+        app = self.app
+
+        class BoundHandler(Handler):
+            pass
+
+        BoundHandler.app = app
+        return BoundHandler
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d/" % self.port
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+        except Exception:  # noqa: BLE001
+            pass

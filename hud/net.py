@@ -1,0 +1,287 @@
+"""HUD 的网络加速层。
+
+jmcomic 默认的 postman 是 ``curl_cffi`` 的无状态封包：每次请求都新建一个 curl
+handle，等于每个请求都要重做一遍 DNS / TCP / TLS 握手。HUD 的请求绝大多数是
+「同域名、短小、连续」的 JSON 接口（搜索、章节、分页、TAG 补全），这部分固定
+开销完全可以省掉。
+
+这里不做全局注册，也不改 option.yml：只给已经建好的客户端换一个 postman，线程内
+复用一个 ``curl_cffi.Session``。出问题只是丢掉当前连接、由 jmcomic 自己的重试
+机制接手；设置环境变量 ``JM_HUD_KEEPALIVE=0`` 可整体退回原来的行为。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import threading
+import time
+
+from jmcomic.common import Postman
+
+LOG = logging.getLogger("jmhud.net")
+
+# 单次请求能接受的会话级参数；其余 meta_data 键（cookies 等）单独处理。
+SESSION_KEYS = ("headers", "timeout", "verify", "proxies", "proxy", "impersonate")
+
+# 连接超时：失效域名 / 被黑洞的 IP 最多等这么久，而不是整整一个读超时。
+CONNECT_TIMEOUT = 6.0
+
+# 大文件读取超时。日志里大量失败是「15s 超时，但已经收到 92%~100% 的字节」，
+# 说明瓶颈在末段带宽而不是域名不可用；给图片单独放宽读超时能救回这些请求。
+MEDIA_TIMEOUT = 30.0
+
+# 图床连续失败这么多次后冷却一段时间，重试时先跳过它，别再一个域名烧 15s。
+DOMAIN_FAIL_LIMIT = 2
+DOMAIN_COOLDOWN = 600.0
+
+
+def keepalive_enabled() -> bool:
+    value = str(os.environ.get("JM_HUD_KEEPALIVE", "") or "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def host_of(url) -> str:
+    text = str(url or "")
+    try:
+        after = text.split("://", 1)[1]
+    except IndexError:
+        return ""
+    return after.split("/", 1)[0].split("@", 1)[-1].split(":", 1)[0].strip().lower()
+
+
+def is_media_url(url) -> bool:
+    return "/media/" in str(url or "")
+
+
+class DomainHealth:
+    """会话级图床健康度：连续失败的域名进入冷却，选域名时优先跳过。"""
+
+    def __init__(self, limit=DOMAIN_FAIL_LIMIT, cooldown=DOMAIN_COOLDOWN):
+        self.limit = max(1, int(limit))
+        self.cooldown = float(cooldown)
+        self._lock = threading.Lock()
+        self._fails = {}
+        self._until = {}
+
+    def fail(self, host):
+        host = (host or "").strip().lower()
+        if not host:
+            return 0
+        with self._lock:
+            count = self._fails.get(host, 0) + 1
+            self._fails[host] = count
+            if count >= self.limit:
+                self._until[host] = time.time() + self.cooldown
+        if count >= self.limit:
+            LOG.info("图床进入冷却 %.0fs（连续失败 %d 次）: %s", self.cooldown, count, host)
+        return count
+
+    def ok(self, host):
+        host = (host or "").strip().lower()
+        if not host:
+            return
+        with self._lock:
+            self._fails.pop(host, None)
+            self._until.pop(host, None)
+
+    def cooling(self, host, now=None) -> bool:
+        host = (host or "").strip().lower()
+        if not host:
+            return False
+        now = time.time() if now is None else now
+        with self._lock:
+            until = self._until.get(host)
+            if until is None:
+                return False
+            if until <= now:
+                self._until.pop(host, None)
+                self._fails.pop(host, None)
+                return False
+            return True
+
+    def snapshot(self):
+        now = time.time()
+        with self._lock:
+            return {
+                "fails": dict(self._fails),
+                "cooling": {k: round(v - now, 1) for k, v in self._until.items() if v > now},
+            }
+
+
+HEALTH = DomainHealth()
+
+
+def _backoff_seconds(retry_count):
+    try:
+        base = 0.4 * (2 ** max(0, int(retry_count or 0)))
+    except Exception:  # noqa: BLE001
+        base = 0.4
+    return min(base, 2.0) + random.uniform(0.0, 0.2)
+
+
+def own_domains() -> None:
+    """HUD 自己维护线路顺序，关掉 jmcomic 在 new_jm_client() 里的同步域名更新。
+
+    jmcomic 首次建客户端时会向几个 TOS 域名服务器逐个要最新域名列表，每个都
+    按 meta timeout 等（默认 15s）；只要有一个地址不可达，HUD 启动就会白等。
+    HUD 有 hud/network.py 负责这件事（并行、有缓存、失败不影响启动），所以这里
+    直接交给它。要恢复 jmcomic 的行为，把 FLAG 重新打开即可。
+    """
+    try:
+        from jmcomic import JmModuleConfig
+
+        JmModuleConfig.FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN = False
+    except Exception:  # noqa: BLE001
+        LOG.debug("关闭 jmcomic 域名自动更新失败", exc_info=True)
+
+
+def tune_postman(postman):
+    """把单值 timeout 拆成 (连接超时, 读取超时)。
+
+    域名故障时通常是「连不上」而不是「读得慢」，分开之后切换域名会快很多。
+    已经是元组的话保持调用方的选择。
+    """
+    meta = getattr(postman, "meta_data", None)
+    if not isinstance(meta, dict):
+        return postman
+    timeout = meta.get("timeout")
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
+        meta["timeout"] = (min(CONNECT_TIMEOUT, float(timeout)), float(timeout))
+    return postman
+
+
+class KeepAlivePostman(Postman):
+    """线程内复用连接的 postman：同一线程的请求共享一个 curl_cffi.Session。"""
+
+    postman_key = "jmhud_keepalive"
+
+    def __init__(self, meta_data=None):
+        super().__init__(meta_data)
+        self._local = threading.local()
+        self._sessions = []
+        self._sessions_lock = threading.Lock()
+
+    # ---------- 会话管理
+
+    def _session(self):
+        session = getattr(self._local, "session", None)
+        if session is not None:
+            return session
+        from curl_cffi import requests as cffi_requests
+
+        meta = self.meta_data
+        kwargs = {key: meta[key] for key in SESSION_KEYS if meta.get(key) is not None}
+        session = cffi_requests.Session(**kwargs)
+        cookies = meta.get("cookies")
+        if cookies:
+            try:
+                session.cookies.update(cookies)
+            except Exception:  # noqa: BLE001
+                LOG.debug("keep-alive 会话写入 cookies 失败", exc_info=True)
+        self._local.session = session
+        with self._sessions_lock:
+            self._sessions.append(session)
+        return session
+
+    def _drop_session(self):
+        session = getattr(self._local, "session", None)
+        if session is None:
+            return
+        self._local.session = None
+        with self._sessions_lock:
+            if session in self._sessions:
+                self._sessions.remove(session)
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self):
+        with self._sessions_lock:
+            sessions, self._sessions = self._sessions, []
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------- Postman 接口
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if key != "cookies" or not isinstance(value, dict):
+            return
+        with self._sessions_lock:
+            sessions = list(self._sessions)
+        for session in sessions:
+            try:
+                session.cookies.update(value)
+            except Exception:  # noqa: BLE001
+                LOG.debug("keep-alive 会话同步 cookies 失败", exc_info=True)
+
+    def request(self, method, url, **kwargs):
+        req_kwargs = self.before_request(kwargs)
+        host = host_of(url)
+        if is_media_url(url):
+            # 图片/封面这类大文件：放宽读超时，连接超时保持不变。
+            req_kwargs["timeout"] = (CONNECT_TIMEOUT, MEDIA_TIMEOUT)
+        try:
+            resp = self._session().request(method, url, **req_kwargs)
+        except Exception:
+            # 连接可能已被对端关闭：丢掉它，下一次由 jmcomic 重试时重建。
+            self._drop_session()
+            HEALTH.fail(host)
+            raise
+        HEALTH.ok(host)
+        return resp
+
+    def get(self, url, **kwargs):
+        return self.request("get", url, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self.request("post", url, **kwargs)
+
+
+def _patch_domain_choice(client, health):
+    """让重试优先跳过冷却中的图床，并在两次重试之间做指数退避。"""
+    original_pick = getattr(client, "_pick_domain", None)
+    if callable(original_pick):
+        def pick_domain(candidates, use_image_domains=False):
+            if use_image_domains and candidates:
+                alive = [d for d in candidates if not health.cooling(d)]
+                if alive:
+                    candidates = alive
+            return original_pick(candidates, use_image_domains)
+
+        client._pick_domain = pick_domain
+
+    original_retry = getattr(client, "before_retry", None)
+    if callable(original_retry):
+        def before_retry(e, retry_count, url):
+            delay = _backoff_seconds(retry_count)
+            try:
+                time.sleep(delay)
+            except Exception:  # noqa: BLE001
+                pass
+            return original_retry(e, retry_count, url)
+
+        client.before_retry = before_retry
+
+
+def wrap_client(client):
+    """把客户端换成 keep-alive 传输层；任何异常都保留原客户端。"""
+    original = getattr(client, "postman", None)
+    if not isinstance(original, Postman):
+        return client
+    tune_postman(original)
+    if not keepalive_enabled() or isinstance(original, KeepAlivePostman):
+        return client
+    try:
+        meta = dict(original.get_meta_data() or {})
+        client.postman = KeepAlivePostman(meta)
+        _patch_domain_choice(client, HEALTH)
+    except Exception:  # noqa: BLE001
+        LOG.exception("启用 keep-alive 失败，继续使用默认 postman")
+    return client
