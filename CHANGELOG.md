@@ -6,6 +6,27 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.11] - 2026-11-29
+
+### Summary
+
+修 2.0.10 的「删除重复车牌号本子…」一点就报错：报告接口只注册了 GET，前端却带着空 body
+去调，`api()` 于是发成 POST，服务端在 `_api_post` 末尾返回「未知接口」404，菜单一打开就失败。
+现在报告查询走 GET，删除仍然走 POST。
+
+### Fixed
+
+- `hud/web/app.js`：`openDuplicatesModal()` 改成 `api('/api/library/duplicates')`（GET）。
+  `api(path, body)` 的规则是「给了 body 就 POST」，空对象 `{}` 也算给了。
+
+### Tests
+
+- 新增 `tests/manual/test_library_dedupe_route.py`：`GET /api/library/duplicates` 返回 200、
+  `POST /api/library/delete-duplicates` 返回 200，且 `POST /api/library/duplicates` 必须是 404
+  （把这次的错误调用方式锁进回归）。
+- `tests/manual/test_library_dedupe_ui.js`：报告接口必须按 GET 调（body 为 `undefined`）、
+  删除重复接口必须按 POST 调，并断言 app.js 里不存在带 body 的报告调用。
+
 ## [2.0.10] - 2026-11-29
 
 ### Summary

@@ -1768,7 +1768,7 @@ async function openDuplicatesModal() {
   closeLibDeleteMenu();
   let report;
   try {
-    report = await api('/api/library/duplicates', {});
+    report = await api('/api/library/duplicates');
   } catch (e) {
     toast('检查重复车牌号失败：' + e.message, 'err');
     return;
