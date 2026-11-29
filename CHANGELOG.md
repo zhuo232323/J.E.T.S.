@@ -6,6 +6,33 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.3] - 2026-11-29
+
+### Summary
+
+本地库每个本子都有「详情」按钮：打开后能看到作者与全部 TAG，点作者或任意 TAG 会直接跳到搜索页，
+按「作者 / 标签」维度搜同类作品。老本子本地没记作者或 TAG 时，打开详情会按车号联网补全一次。
+
+### Added
+
+- 库卡片（封面网格与列表两种布局）新增「详情」按钮，与阅读 / 打开 / 导出并列。
+- 详情弹窗：作者（可点）、TAG 徽章（可点）、目录、车号、张数（含缺页提示）、大小、日期，
+  以及阅读 / 打开目录 / 联网补全 / 关闭四个操作。
+- `jumpSearch(type, value)`：切换搜索维度（`tag` / `author`）、回填关键词、切页并立即搜索。
+- TAG 徽章改为 `button.tag-chip`（hover 提亮），作者为虚线强调文字，样式在 `style.css` 的 `.modal` 段。
+
+### Changed
+
+- 库卡片悬浮操作改为可换行（`flex-wrap`），四个按钮在窄卡片上分两行显示，不会溢出。
+- 详情弹窗里点 TAG / 作者会先关闭弹窗再跳转，避免搜索页被遮住。
+
+### Tests
+
+- 新增 `tests/manual/test_library_detail_ui.js` 8 组断言：作者 / TAG 按钮渲染、无作者与无 TAG 的回退文案、
+  标题与作者转义、点 TAG 跳标签维度、点作者跳作者维度、空关键词不触发、`showLibraryDetail` 打开弹窗、
+  找不到条目时不清空当前弹窗。
+- `run_all.py` 45 个文件全通过；9 个前端 UI 测试全通过；`node --check` 与 `check_html.py`（229 个 id）无错误。
+
 ## [2.0.2] - 2026-11-29
 
 ### Summary

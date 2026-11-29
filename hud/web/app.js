@@ -682,6 +682,81 @@ function refreshAlbumDetail(albumId) {
   showAlbumDetail(albumId, true);
 }
 
+/* ---------------------------------------------------------------- 库详情 */
+/* 库里每本的详情：作者与 TAG 都能点，点了直接跳到搜索页按对应维度搜。
+   本地记忆里没作者/TAG 的老本子，打开时按车号联网补全一次。 */
+function libraryDetailHtml(item) {
+  const tags = (item.tags || []).map((tag) =>
+    '<button class="tag-chip" type="button" data-search-tag="' + esc(tag) + '">' + esc(tag) + '</button>').join('');
+  const author = item.author
+    ? '<button class="linklike" type="button" data-search-author="' + esc(item.author) + '">' + esc(item.author) + '</button>'
+    : '<span class="dim">未记录</span>';
+  const rows = [
+    ['目录', esc(item.rel)],
+    ['车号', item.id ? 'JM' + esc(item.id) : '—'],
+    ['张数', esc(item.count) + ' 张' + (item.missing ? '（比官网少 ' + esc(item.missing) + ' 页）' : '')],
+    ['大小', esc(item.size_human || '—')],
+    ['日期', esc(item.pub_date || '—')],
+  ].map((row) => '<div class="detail-row"><span>' + row[0] + '</span><b>' + row[1] + '</b></div>').join('');
+  return (
+    '<h2>' + esc(item.title || item.rel) + '</h2>' +
+    '<div class="modal-sub">作者　' + author + '</div>' +
+    rows +
+    '<div class="tags">' + (tags || '<span class="dim">还没有 TAG，可以点下面的「联网补全」抓一次</span>') + '</div>' +
+    '<div class="meta" id="libDetailNote">点作者或 TAG 可以直接搜同类作品。</div>' +
+    '<div class="modal-actions">' +
+      '<button class="btn ghost" type="button" data-lib-read="' + esc(item.rel) + '">阅读</button>' +
+      '<button class="btn ghost" type="button" data-lib-open="' + esc(item.rel) + '">打开目录</button>' +
+      (item.id ? '<button class="btn ghost" type="button" data-lib-enrich="' + esc(item.id) + '">联网补全</button>' : '') +
+      '<button class="btn ghost" type="button" data-lib-close="1">关闭</button>' +
+    '</div>'
+  );
+}
+
+function libraryItemOf(rel) {
+  return (state.library || []).find((item) => item.rel === rel) || null;
+}
+
+function showLibraryDetail(rel) {
+  const item = libraryItemOf(rel);
+  if (!item) return;
+  openModal(libraryDetailHtml(item));
+  if (item.id && (!item.author || !(item.tags || []).length)) enrichLibraryDetail(item);
+}
+
+async function enrichLibraryDetail(item) {
+  const note = $('#libDetailNote');
+  if (note) note.textContent = '正在联网补全作者与 TAG…';
+  try {
+    const result = await api('/api/album', { id: item.id });
+    const album = result.data || {};
+    const merged = Object.assign({}, item, {
+      title: album.title || item.title,
+      author: album.author || item.author,
+      tags: (album.tags && album.tags.length) ? album.tags : item.tags,
+      count: album.pages || item.count,
+      pub_date: album.pub_date || item.pub_date,
+    });
+    if ($('#modal').classList.contains('hidden')) return;
+    openModal(libraryDetailHtml(merged));
+  } catch (e) {
+    if (note) note.textContent = '联网补全失败：' + e.message + '（开 VPN 或稍后再试）';
+  }
+}
+
+/* 从库详情跳到搜索：TAG → 标签维度，作者 → 作者维度。 */
+function jumpSearch(type, value) {
+  const query = String(value || '').trim();
+  if (!query) return;
+  closeModal();
+  const typeSel = $('#searchType');
+  if (typeSel) typeSel.value = type;
+  $('#q').value = query;
+  syncTagDatalist();
+  switchTab('search');
+  doSearch();
+}
+
 /* ---------------------------------------------------------------- 下载 */
 
 async function downloadAlbum(albumId) {
@@ -1283,6 +1358,7 @@ function renderLibrary(baseDir) {
     const pick = '<label class="pick" title="选择"><input type="checkbox" data-pick="' +
       esc(item.rel) + '"' + (picked ? ' checked' : '') + '></label>';
     const actions = '<button class="mini accent" data-act="read">阅读</button>' +
+      '<button class="mini" data-act="detail">详情</button>' +
       '<button class="mini" data-act="open">打开</button>' +
       '<button class="mini" data-act="export">导出</button>';
     const sub = item.count + ' 张 · ' + esc(item.size_human);
@@ -3919,8 +3995,32 @@ function bindUI() {
       return;
     }
     if (button.dataset.act === 'read') openReader(rel);
+    if (button.dataset.act === 'detail') showLibraryDetail(rel);
     if (button.dataset.act === 'open') api('/api/open', { rel }).catch((e) => toast(e.message, 'err'));
     if (button.dataset.act === 'export') showExport(rel);
+  });
+
+  /* 库详情弹窗：作者 / TAG / 阅读 / 打开目录 / 联网补全，全部事件委托。 */
+  $('#modalContent').addEventListener('click', (event) => {
+    const tag = event.target.closest('[data-search-tag]');
+    if (tag) { jumpSearch('tag', tag.dataset.searchTag); return; }
+    const author = event.target.closest('[data-search-author]');
+    if (author) { jumpSearch('author', author.dataset.searchAuthor); return; }
+    const read = event.target.closest('[data-lib-read]');
+    if (read) { closeModal(); openReader(read.dataset.libRead); return; }
+    const open = event.target.closest('[data-lib-open]');
+    if (open) {
+      closeModal();
+      api('/api/open', { rel: open.dataset.libOpen }).catch((e) => toast(e.message, 'err'));
+      return;
+    }
+    const enrich = event.target.closest('[data-lib-enrich]');
+    if (enrich) {
+      const item = (state.library || []).find((entry) => String(entry.id) === enrich.dataset.libEnrich);
+      if (item) enrichLibraryDetail(item);
+      return;
+    }
+    if (event.target.closest('[data-lib-close]')) closeModal();
   });
 
   $('#libSelectAll').addEventListener('change', (event) => {

@@ -458,6 +458,7 @@ select option { background: #171a26; color: var(--text); }
 .album .hover {
   position: absolute; inset: 0;
   display: flex; align-items: flex-end; justify-content: center;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 8px;
   background: linear-gradient(180deg, transparent 45%, rgba(5, 6, 10, 0.86));
@@ -937,6 +938,20 @@ pre.diag {
 .modal .detail-row b { font-weight: 500; word-break: break-all; }
 .modal .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .modal .tags i { font-style: normal; font-size: 11px; color: #d9b7ff; background: rgba(191, 148, 255, 0.12); border: 1px solid rgba(191, 148, 255, 0.20); padding: 3px 8px; border-radius: 999px; }
+.modal .tags .tag-chip {
+  font: inherit; font-size: 11px; cursor: pointer;
+  color: #d9b7ff; background: rgba(191, 148, 255, 0.12);
+  border: 1px solid rgba(191, 148, 255, 0.20);
+  padding: 3px 8px; border-radius: 999px;
+  transition: background 0.12s, border-color 0.12s;
+}
+.modal .tags .tag-chip:hover { background: rgba(191, 148, 255, 0.24); border-color: rgba(191, 148, 255, 0.42); }
+.modal .linklike {
+  font: inherit; color: var(--accent); cursor: pointer;
+  background: none; border: none; padding: 0;
+  border-bottom: 1px dashed rgba(255, 107, 157, 0.45);
+}
+.modal .linklike:hover { border-bottom-style: solid; }
 .modal .modal-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
 .chapter-item {
   display: flex; justify-content: space-between; align-items: center;
