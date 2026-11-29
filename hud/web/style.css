@@ -474,6 +474,9 @@ select option { background: #171a26; color: var(--text); }
 .album:hover { transform: translateY(-2px); border-color: rgba(255, 107, 157, 0.45); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4); }
 .album .cover { aspect-ratio: 3 / 4; background: #0e1119 center/cover no-repeat; }
 .album .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.album .cover.missing { display: flex; align-items: center; justify-content: center; }
+.album .cover.missing img { display: none; }
+.album .cover.missing::after { content: "暂无封面"; color: var(--muted); font-size: 11px; }
 .album .info { padding: 8px 9px 9px; }
 .album .name { font-size: 12px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .album .sub { color: var(--muted); font-size: 10.5px; margin-top: 4px; }
@@ -1060,6 +1063,13 @@ pre.diag {
   .searchbar { flex-wrap: wrap; }
   .searchbar input { flex-basis: 100%; }
   .kv { grid-template-columns: 1fr; }
+  .lib-toolbar { flex-wrap: wrap; gap: 7px; }
+  .lib-toolbar .spacer { display: none; }
+  .lib-toolbar .btn { height: 34px; padding: 0 10px; font-size: 12px; }
+  .lib-toolbar .split { margin-left: auto; }
+  .grid.rows .album { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+  .grid.rows .album .body { flex-basis: calc(100% - 70px); }
+  .grid.rows .album .row-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
 }
 
 /* ---------------------------------------------------------------- VPN */

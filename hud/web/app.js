@@ -20,6 +20,11 @@ const state = {
   library: [],
   libraryBase: '',
   libraryStats: null,
+  libraryLoadSeq: 0,
+  detailRel: null,
+  detailRequestSeq: 0,
+  promptBusy: false,
+  promptSeq: 0,
   libFilter: { q: '', tags: [], sort: 'time', order: 'desc', tagsOpen: false },
   tagBook: { catalog: [], categories: [], popular: [], extra: [], categoryOf: {} },
   tagNames: {},
@@ -818,6 +823,10 @@ function closeModal() {
   $('#modalContent').innerHTML = '';
   state.detailId = null;
   state.detailData = null;
+  state.detailRel = null;
+  state.detailRequestSeq += 1;
+  state.promptSeq += 1;
+  state.promptBusy = false;
 }
 
 function albumModalHtml(album) {
@@ -905,27 +914,41 @@ function libraryItemOf(rel) {
 function showLibraryDetail(rel) {
   const item = libraryItemOf(rel);
   if (!item) return;
+  state.detailRel = item.rel;
+  const requestSeq = ++state.detailRequestSeq;
   openModal(libraryDetailHtml(item));
-  if (item.id && (!item.author || !(item.tags || []).length)) enrichLibraryDetail(item);
+  if (item.id && (!item.author || !(item.tags || []).length)) enrichLibraryDetail(item, requestSeq);
 }
 
-async function enrichLibraryDetail(item) {
+async function enrichLibraryDetail(item, requestSeq) {
   const note = $('#libDetailNote');
   if (note) note.textContent = '正在联网补全作者与 TAG…';
   try {
     const result = await api('/api/album', { id: item.id });
     const album = result.data || {};
+    const tags = (album.tags && album.tags.length) ? album.tags : (item.tags || []);
+    const expect = Number(album.pages || item.expect || 0);
+    const count = Number(item.count || 0);
     const merged = Object.assign({}, item, {
       title: album.title || item.title,
+      album_title: album.title || item.album_title,
       author: album.author || item.author,
-      tags: (album.tags && album.tags.length) ? album.tags : item.tags,
-      count: album.pages || item.count,
+      tags,
+      tag_keys: tags.map((name) => state.tagKeys[name] || name),
+      expect,
+      missing: expect ? Math.max(0, expect - count) : 0,
       pub_date: album.pub_date || item.pub_date,
     });
-    if ($('#modal').classList.contains('hidden')) return;
+    if ($('#modal').classList.contains('hidden') || state.detailRel !== item.rel ||
+        state.detailRequestSeq !== requestSeq) return;
+    const index = state.library.findIndex((entry) => entry.rel === item.rel);
+    if (index >= 0) state.library[index] = merged;
     openModal(libraryDetailHtml(merged));
+    renderLibrary(state.libraryBase);
   } catch (e) {
-    if (note) note.textContent = '联网补全失败：' + e.message + '（开 VPN 或稍后再试）';
+    if (state.detailRel === item.rel && state.detailRequestSeq === requestSeq && note) {
+      note.textContent = '联网补全失败：' + e.message + '（开 VPN 或稍后再试）';
+    }
   }
 }
 
@@ -1294,17 +1317,29 @@ async function loadLibrary() {
     return;
   }
   showLibraryContent();
+  const requestSeq = ++state.libraryLoadSeq;
   try {
     const result = await api('/api/library');
+    if (requestSeq !== state.libraryLoadSeq) return false;
     state.library = result.items || [];
     state.libraryBase = result.base_dir || '';
     state.libraryStats = result.stats || null;
-    state.selected.clear();
+    const available = new Set(state.library.map((item) => item.rel));
+    state.selected.forEach((rel) => {
+      if (!available.has(rel)) state.selected.delete(rel);
+    });
     syncLibSortUI();
     renderLibrary(state.libraryBase);
     maybeAutoEnrich();
+    return true;
   } catch (e) {
+    if (requestSeq !== state.libraryLoadSeq) return false;
+    state.library = [];
+    state.libraryStats = null;
+    state.selected.clear();
     $('#libraryGrid').innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>';
+    updateLibrarySelection();
+    return false;
   }
 }
 
@@ -1665,6 +1700,8 @@ async function repairSelected() {
 }
 
 function promptModal(title, label, value, onSubmit) {
+  state.promptBusy = false;
+  const promptSeq = ++state.promptSeq;
   openModal('<h2>' + esc(title) + '</h2><div class="modal-sub">' + esc(label) + '</div>' +
     '<input class="modal-input" id="promptInput" value="' + esc(value) + '">' +
     '<div class="modal-actions"><button class="btn ghost" id="promptCancel">取消</button>' +
@@ -1673,14 +1710,18 @@ function promptModal(title, label, value, onSubmit) {
   input.focus();
   input.select();
   const submit = async () => {
+    if (state.promptBusy) return;
     const name = input.value.trim();
     if (!name) { toast('名称不能为空', 'err'); return; }
+    state.promptBusy = true;
     $('#promptOk').disabled = true;
     try {
       await onSubmit(name);
-      closeModal();
+      if (state.promptSeq === promptSeq) closeModal();
     } catch (e) {
+      if (state.promptSeq !== promptSeq) return;
       toast(e.message, 'err');
+      state.promptBusy = false;
       $('#promptOk').disabled = false;
     }
   };
@@ -3991,6 +4032,7 @@ function handleEvent(event) {
       break;
     case 'library_changed':
       applyLibraryIds(event.ids);
+      if (state.adultConfirmed && $('#tab-library').classList.contains('active')) loadLibrary();
       break;
     case 'memory_refresh': {
       if (event.type === 'album' && state.detailId === String(event.id)) {
@@ -4139,10 +4181,14 @@ function handleEvent(event) {
       state.enrichProgress = { done: event.done || 0, total: event.total || 0, failed: event.failed || 0 };
       if (event.finished) {
         state.enrichProgress = null;
-        toast(event.failed
-          ? 'TAG 补全结束：成功 ' + (event.done || 0) + ' 个，失败 ' + (event.failed || 0) + ' 个'
-          : 'TAG 补全完成：' + (event.done || 0) + ' 个', event.failed ? 'err' : 'ok');
-        loadLibrary();
+        if (event.ok === false) {
+          toast('TAG 补全失败：' + (event.error || '未知错误'), 'err');
+        } else {
+          toast(event.failed
+            ? 'TAG 补全结束：成功 ' + (event.done || 0) + ' 个，失败 ' + (event.failed || 0) + ' 个'
+            : 'TAG 补全完成：' + (event.done || 0) + ' 个', event.failed ? 'err' : 'ok');
+          loadLibrary();
+        }
       } else {
         renderLibrary(state.libraryBase);
       }
@@ -4270,6 +4316,19 @@ function bindUI() {
     else state.selected.delete(input.dataset.pick);
     updateLibrarySelection();
   });
+
+  $('#libraryGrid').addEventListener('load', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    const box = img.closest('.cover');
+    if (box) box.classList.remove('missing');
+  }, true);
+  $('#libraryGrid').addEventListener('error', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    const box = img.closest('.cover');
+    if (box) box.classList.add('missing');
+  }, true);
 
   $('#libraryGrid').addEventListener('click', (event) => {
     const badge = event.target.closest('[data-tag-name]');

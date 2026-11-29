@@ -1542,6 +1542,7 @@ class HudApp:
         started = time.time()
         state = {"n": 0}
         guard = threading.Lock()
+        error = ""
         try:
             albums = self.memory.albums_snapshot() if self.memory is not None else {}
             raw = jmsearch.scan_local(str(self.base_dir), "")
@@ -1584,17 +1585,14 @@ class HudApp:
                 list(pool.map(work, todo))
             LOG.info("本地库 TAG 补全结束 成功=%s 失败=%s 用时=%.1fs", done, failed, time.time() - started)
         except Exception as exc:  # noqa: BLE001
+            error = str(exc)
             LOG.exception("本地库 TAG 补全异常")
-            self.events.push("library_enrich", done=done, total=total,
-                             failed=failed, ok=False, error=str(exc))
         finally:
             with self._enrich_lock:
                 self._enrich_running = False
-            if total and done + failed >= total:
-                self.events.push("library_enrich", done=done, total=total,
-                                 failed=failed, ok=True, finished=True)
             self.events.push("library_enrich", done=done, total=total,
-                             failed=failed, ok=True, finished=True)
+                             failed=failed, ok=not bool(error), finished=True,
+                             error=error)
 
     def rename_library(self, rel, name):
         source = self._resolve(rel)
