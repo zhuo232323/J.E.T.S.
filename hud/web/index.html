@@ -539,6 +539,11 @@
       </div>
       </div>
     </section>
+    <!-- 搜索页悬浮按钮：不随结果滚动，随时刷新状态 / 回到顶端 -->
+    <div class="fab-stack" id="searchFab" hidden>
+      <button class="btn ghost fab" id="btnFabRefresh" title="刷新当前搜索结果（强制联网，跳过记忆缓存）">刷新</button>
+      <button class="btn ghost fab" id="btnFabTop" title="回到搜索结果顶端" hidden>回到顶端</button>
+    </div>
   </main>
 
   <footer class="console" id="console">

@@ -6,6 +6,32 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.9] - 2026-11-29
+
+### Summary
+
+搜索页右下角新增两个悬浮按钮，不随结果滚动：「刷新」直接强制联网重取当前页（榜单按当前榜单重取、
+本地检索按当前关键词重跑），刚下完一本时点一下就能把「已入库」状态刷新出来；「回到顶端」在向下
+滚动超过一屏后出现，一键回看顶部结果。两个按钮只在搜索页签、且已经有搜索结果时显示。
+
+### Added
+
+- `hud/web/index.html`：新增 `.fab-stack#searchFab`（内含 `#btnFabRefresh` / `#btnFabTop`），放在 `.main`
+  里绝对定位，不跟着页签内容滚动。
+- `hud/web/style.css`：新增 `.fab-stack` / `.btn.fab` 悬浮胶囊按钮样式，含 `[hidden]` 兜底规则与
+  窄窗口（≤560px）的紧凑尺寸。
+- `hud/web/app.js`：新增 `searchPanel()` / `updateSearchFab()` / `scrollSearchToTop()` /
+  `refreshSearchResults()`；搜索页签滚动、渲染结果、翻页、切换页签后都会更新按钮状态；
+  新搜索与翻页自动把结果滚到顶部，刷新则保留滚动位置。
+- 刷新按钮请求期间禁用并显示忙碌态，避免连点重复发请求；平滑滚动不可用时自动回退为直接归位。
+
+### Tests
+
+- 新增 `tests/manual/test_search_fab_ui.js`：按钮只在「搜索页签 + 已有结果」时出现、滚动超过 200px
+  才出现「回到顶端」、回到顶端调用平滑 `scrollTo({ top: 0 })` 并同步收起、刷新沿用上次搜索参数
+  （而不是输入框里刚敲的字）并带 `force: true`、榜单刷新参数、本地模式刷新走 `/api/local`，
+  以及 HTML / CSS / 事件绑定的静态接线。
+
 ## [2.0.8] - 2026-11-29
 
 ### Summary

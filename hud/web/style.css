@@ -1357,3 +1357,44 @@ pre.diag { margin-top: 8px; max-height: 32vh; }
 .flow-bar > i.warn { background: var(--danger); }
 .hint.warn { color: #ffb454; }
 
+/* -------------------------------------------------- 悬浮操作按钮（搜索页） */
+
+/* 放在 .main 里绝对定位（.main 是 position:relative），不跟着页签内容滚动。 */
+.fab-stack {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.fab-stack[hidden] { display: none; }
+
+.btn.fab {
+  pointer-events: auto;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border-color: var(--line-strong);
+  background: rgba(17, 20, 30, 0.9);
+  color: var(--text);
+  font-size: 12.5px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.btn.fab:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 107, 157, 0.4);
+  color: #fff;
+}
+.btn.fab[hidden] { display: none; }
+.btn.fab.busy { opacity: 0.7; cursor: progress; }
+
+@media (max-width: 560px) {
+  .fab-stack { right: 10px; bottom: 10px; }
+  .btn.fab { height: 30px; padding: 0 11px; font-size: 12px; }
+}
+

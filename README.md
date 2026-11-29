@@ -6,7 +6,7 @@
 > 不跟随上游更新、也不向上游提交改动；来源与许可见 [CREDITS.md](./CREDITS.md) 与 [LICENSE](./LICENSE)。
 > 仅限个人学习与技术研究，请遵守当地法律与站点条款，不要公开分享订阅链接或账号。
 
-- 当前版本：**2.0.8**（版本变化见 [CHANGELOG.md](./CHANGELOG.md)）
+- 当前版本：**2.0.9**（版本变化见 [CHANGELOG.md](./CHANGELOG.md)）
 - 平台：Windows 10 / 11（依赖 WebView2 运行时与 Python 3.11）
 - 详细部署与排查：[部署说明.md](./部署说明.md)
 - 改代码的流程与验收标准：[WORKFLOW.md](./WORKFLOW.md)（给维护者与 AI 助手看的固定流程）

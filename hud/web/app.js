@@ -208,6 +208,7 @@ function switchTab(name) {
   if (target === 'download') { refreshQueue(); loadSchedule(true); }
   if (target === 'settings') switchSettingsGroup(state.settingsGroup);
   if (target === 'proxy') { refreshProxyStatus(); refreshVpn(true); }
+  updateSearchFab();
 }
 
 /* 设置页按模块分组，避免所有面板同时铺开；每个模块只刷新自己的状态。 */
@@ -404,6 +405,67 @@ function setSearchMeta(text) {
   $('#searchMeta').textContent = text;
 }
 
+/* 搜索页悬浮按钮：刷新当前结果 / 回到顶端。搜索页签本身就是滚动容器
+   （.panel 绝对定位 + overflow-y），按钮放在 .main 里绝对定位，不随内容滚走。 */
+function searchPanel() {
+  return $('#tab-search');
+}
+
+function updateSearchFab() {
+  const fab = $('#searchFab');
+  const panel = searchPanel();
+  if (!fab) return;
+  fab.hidden = !(panel && panel.classList.contains('active') && !!state.lastSearch);
+  const btnTop = $('#btnFabTop');
+  if (btnTop) btnTop.hidden = !(panel && panel.scrollTop > 200);
+}
+
+function scrollSearchToTop() {
+  const panel = searchPanel();
+  if (!panel) return;
+  const before = panel.scrollTop;
+  if (typeof panel.scrollTo === 'function') panel.scrollTo({ top: 0, behavior: 'smooth' });
+  else panel.scrollTop = 0;
+  /* 精减动画/不支持平滑滚动的环境里 scrollTo 不会真的动，兜底直接归位。 */
+  if (before > 0) {
+    setTimeout(() => {
+      if (panel.scrollTop >= before) panel.scrollTop = 0;
+      updateSearchFab();
+    }, 400);
+  }
+  updateSearchFab();
+}
+
+/* 刷新当前结果：在线搜索/榜单强制联网重取当前页，本地检索按当前关键词重跑。
+   不重置滚动位置，方便下完一本后原地刷新「已入库」状态。 */
+async function refreshSearchResults() {
+  const search = state.lastSearch;
+  if (!search) return;
+  if (search.mode === 'local') { await doLocalSearch(); return; }
+  setSearchMeta(search.ranking ? '刷新榜单…' : '刷新当前页…');
+  try {
+    const result = search.ranking
+      ? await api('/api/ranking', {
+          time: search.ranking === 'latest' ? 'a' : search.ranking,
+          order: search.ranking === 'latest' ? 'mr' : 'mv',
+          page: search.page || 1,
+        })
+      : await api('/api/search', {
+          query: search.query,
+          type: search.type || $('#searchType').value,
+          order: search.order || $('#order').value,
+          page: search.page || 1,
+          force: true,
+        });
+    search.data = result.data;
+    search.key = (result.data && result.data.memory_key) || search.key || '';
+    renderOnline();
+    toast('已刷新搜索结果');
+  } catch (e) {
+    toast('刷新失败：' + e.message, 'err');
+  }
+}
+
 async function doSearch(force = false) {
   const query = $('#q').value.trim();
   if (!query) {
@@ -415,6 +477,8 @@ async function doSearch(force = false) {
   state.picked.clear();
   state.translated.clear();
   switchTab('search');
+  const panel = searchPanel();
+  if (panel) panel.scrollTop = 0;
   $$('.chip').forEach((chip) => chip.classList.remove('active'));
   setSearchMeta(force ? '强制联网搜索中…' : '搜索中…');
   $('#searchResults').innerHTML = '';
@@ -447,6 +511,8 @@ async function doLocalSearch() {
   const query = $('#q').value.trim();
   state.picked.clear();
   switchTab('search');
+  const panel = searchPanel();
+  if (panel) panel.scrollTop = 0;
   setSearchMeta('检索本地…');
   $('#searchResults').innerHTML = '';
   try {
@@ -461,6 +527,8 @@ async function doLocalSearch() {
 async function doRanking(kind) {
   switchTab('search');
   state.picked.clear();
+  const panel = searchPanel();
+  if (panel) panel.scrollTop = 0;
   state.translated.clear();
   $$('.chip').forEach((chip) => chip.classList.remove('active'));
   const active = $$('.chip').find((chip) => chip.dataset.rank === kind);
@@ -502,6 +570,8 @@ async function gotoPage(page) {
     search.data = result.data;
     search.key = (result.data && result.data.memory_key) || search.key || '';
     renderOnline();
+    const panel = searchPanel();
+    if (panel) panel.scrollTop = 0;
   } catch (e) {
     toast('翻页失败：' + e.message, 'err');
   }
@@ -525,6 +595,7 @@ function renderOnline() {
     $('#searchResults').innerHTML = '<div class="empty">没有结果，换个关键词或翻页试试。</div>';
     $('#pager').innerHTML = '';
     observeCovers();
+    updateSearchFab();
     return;
   }
   $('#searchPickbar').hidden = false;
@@ -563,6 +634,7 @@ function renderOnline() {
       '<span class="meta" style="margin:0">' + page + ' / ' + pages + '</span>' +
       '<button class="btn ghost" data-page="' + (page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>下一页</button>'
     : '';
+  updateSearchFab();
 }
 
 /* 搜索结果卡片的「已入库」状态就地更新：只改这一张卡片，不整页重绘，
@@ -661,6 +733,7 @@ function renderLocal() {
     $('#searchResults').innerHTML = '<div class="empty">没有匹配的本地目录。</div>';
     $('#pager').innerHTML = '';
     observeCovers();
+    updateSearchFab();
     return;
   }
   $('#searchResults').innerHTML = data.items.map((item, index) => {
@@ -683,6 +756,7 @@ function renderLocal() {
   }).join('');
   observeCovers();
   $('#pager').innerHTML = '';
+  updateSearchFab();
 }
 
 function updateSearchPicked() {
@@ -4037,6 +4111,26 @@ function bindUI() {
     if (event.key === 'Enter') doSearch();
   });
   $('#btnLocal').addEventListener('click', doLocalSearch);
+  const btnFabRefresh = $('#btnFabRefresh');
+  if (btnFabRefresh) {
+    btnFabRefresh.addEventListener('click', async () => {
+      if (btnFabRefresh.disabled) return;
+      btnFabRefresh.disabled = true;
+      btnFabRefresh.classList.add('busy');
+      try {
+        await refreshSearchResults();
+      } finally {
+        btnFabRefresh.disabled = false;
+        btnFabRefresh.classList.remove('busy');
+      }
+    });
+  }
+  const btnFabTop = $('#btnFabTop');
+  if (btnFabTop) btnFabTop.addEventListener('click', scrollSearchToTop);
+  const searchScroll = searchPanel();
+  if (searchScroll && searchScroll.addEventListener) {
+    searchScroll.addEventListener('scroll', updateSearchFab, { passive: true });
+  }
   $$('#chips .chip[data-rank]').forEach((chip) =>
     chip.addEventListener('click', () => doRanking(chip.dataset.rank)));
   $('#chipLibrary').addEventListener('click', () => switchTab('library'));
