@@ -1,329 +1,190 @@
-> **本项目是 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python) 的衍生版本**，遵循 MIT 许可，原作者版权归 hect0x7 所有。
->
-> 在原项目基础上新增了本地 HUD 控制台（下载队列 / VPN 内核与订阅 / 定时节奏 / 搜索与库标注），详见 [CREDITS.md](./CREDITS.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
->
-> 本项目**不跟随上游更新，也不向原仓库提交改动**；上游相关的工作流、贡献指南与发布流程已在本仓库移除。
+# J.E.T.S — JMComic HUD
 
-<!-- 顶部标题 & 统计徽章 -->
-<div align="center">
-  <h1 style="margin-top: 0" align="center">Python API for JMComic</h1>
+一个给 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python) 套上「桌面控制台」的衍生项目：无边框小窗 + 本地 Web 界面（pywebview / WebView2），把下载、搜索、定时、VPN 这些平时要改配置、敲命令的活，变成点几下按钮。
 
-  <p align="center">
-    <strong>简体中文</strong> •
-    <a href="./assets/readme/README-en.md">English</a> •
-    <a href="./assets/readme/README-jp.md">日本語</a> •
-    <a href="./assets/readme/README-kr.md">한국어</a>
-  </p>
+> 本项目基于 **JMComic-Crawler-Python**（作者 [hect0x7](https://github.com/hect0x7)，MIT）修改而来，下载内核与 `option.yml` 体系都来自上游。
+> 不跟随上游更新、也不向上游提交改动；来源与许可见 [CREDITS.md](./CREDITS.md) 与 [LICENSE](./LICENSE)。
+> 仅限个人学习与技术研究，请遵守当地法律与站点条款，不要公开分享订阅链接或账号。
 
-  <p align="center">
-  <strong>提供 Python API 访问禁漫天堂（网页端 & 移动端），集成 GitHub Actions 下载器🚀</strong>
-  </p>
+- 当前版本：**2.0.0**（版本变化见 [CHANGELOG.md](./CHANGELOG.md)）
+- 平台：Windows 10 / 11（依赖 WebView2 运行时与 Python 3.11）
+- 详细部署与排查：[部署说明.md](./部署说明.md)
 
-[![GitHub](https://img.shields.io/badge/-GitHub-181717?logo=github)](https://github.com/hect0x7)
-[![Stars](https://img.shields.io/github/stars/hect0x7/JMComic-Crawler-Python?color=orange&label=stars&style=flat)](https://github.com/hect0x7/JMComic-Crawler-Python/stargazers)
-[![Forks](https://img.shields.io/github/forks/hect0x7/JMComic-Crawler-Python?color=green&label=forks&style=flat)](https://github.com/hect0x7/JMComic-Crawler-Python/forks)
-[![GitHub latest releases](https://img.shields.io/github/v/release/hect0x7/JMComic-Crawler-Python?color=blue&label=version)](https://github.com/hect0x7/JMComic-Crawler-Python/releases/latest)
-[![PyPI - Downloads](https://img.shields.io/pypi/dm/jmcomic?style=flat&color=hotpink)](https://pepy.tech/projects/jmcomic)
-[![Licence](https://img.shields.io/github/license/hect0x7/JMComic-Crawler-Python?color=red)](https://github.com/hect0x7/JMComic-Crawler-Python)
-[![Used by](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fhect0x7%2Fhect0x7%2Fused-by%2Fmanifest.json&query=%24.public_dependents&label=used%20by&color=6f42c1&style=flat)](https://github.com/hect0x7/JMComic-Crawler-Python/network/dependents)
+---
 
-</div>
+## 功能一览
 
+界面分 7 个页签：
 
-> 本项目封装了一套可用于爬取JM的Python API.
->
-> 你可以通过简单的几行Python代码，实现下载JM上的本子到本地，并且是处理好的图片。
->
-> **🧭 快速指路**
-> - [教程：使用 GitHub Actions 下载禁漫本子](./assets/docs/sources/tutorial/1_github_actions.md)
-> - [教程：导出并下载你的禁漫收藏夹数据](./assets/docs/sources/tutorial/10_export_favorites.md)
-> - [教程：下载后转为 PDF / ZIP / 长图](./assets/docs/sources/tutorial/13_export_and_feature.md)
-> - [塔台广播：欢迎各位机长加入并贡献代码](./.github/CONTRIBUTING.md)
->
-> **友情提示：珍爱JM，为了减轻JM的服务器压力，请不要一次性爬取太多本子，西门🙏🙏🙏**.
+| 页签 | 能做什么 |
+| --- | --- |
+| **搜索** | 站内搜索、周榜/月榜、详情弹窗；结果带「已入库」绿标，入库过的本子按钮变「重新下载」 |
+| **库** | 浏览本地下载目录、分类/排序、TAG 搜索、封面预览 |
+| **下载** | 任务队列与实时进度（章节 / 图片粒度、失败张数）；多选时每 5 本自动平均拆成多个任务（12 → 4/4/4）；**一键修复缺页** |
+| **定时** | 五档节奏（大运 / 轿车 / 飞机 / 火箭 / 闪电）、VPN 路由联动自动降档、每日流量预算、风控自动降档 |
+| **VPN** | mihomo 内核安装与守护、订阅导入（Cloudflare 指纹协商）、节点测速/记忆/一键选最快、规则匹配与网络诊断、TUN 模式、崩溃自愈与开机自启 |
+| **代理** | JMComic 自身代理接管、系统代理检测，顶栏「代理 / 系统代理 / 直连」四态显示 |
+| **设置** | 账号、搜索与缓存、网络与下载、本地库与系统，分模块呈现 |
 
+其它细节：
 
-<div align="center">
+- **下载进度**按「章节 + 图片」两级统计，失败图片单独计数，不会把「失败 7 张」写成「失败 1 本」。
+- **一键修复缺页**：按车号并发查官网页数，和本地图片数比对，把缺页的本子按缺口从大到小排进修复队列；可随时停止；记忆库里已记页数且本地够的本子不联网。
+- **网络诊断**：同时取直连出口 IP 与代理出口 IP，两者相同就说明「流量其实没走代理」。
+- **订阅导入**：面板返回 Base64 节点列表时自动换 UA / 追加 `?flag=clash` 重试；也支持直接粘贴 YAML 或 Base64 文本。
+- **退出恢复**：退出 HUD 时如果 VPN 内核还在跑，下次启动 2 秒后自动恢复（主动点「停止」不会触发）。
 
-https://github.com/user-attachments/assets/63ba2016-ee93-4133-a3e1-31ea6783c400
+---
 
-</div>
+## 快速开始
 
-<details>
-<summary>🗺️ <b>展开查看：JMComic 功能架构一图流</b></summary>
-<br>
+### 1. 准备环境
 
-![introduction.jpg](https://raw.githubusercontent.com/hect0x7/hect0x7/master/images/jmcomic-intro-main.png)
-</details>
+- Windows 10/11（建议 64 位）
+- [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 一般自带）
+- Python **3.11**（项目自带 `.venv` 时可直接用）
 
-## 项目介绍
+### 2. 安装依赖
 
-本项目的核心功能是下载本子。
-
-基于此，设计了一套方便使用、便于扩展，能满足一些特殊下载需求的框架。
-
-目前核心功能实现较为稳定，项目也处于维护阶段。
-
-除了下载功能以外，也实现了其他的一些禁漫接口，按需实现。目前已有功能：
-
-- 登录
-- 搜索本子（支持所有搜索项）
-- 获取本子评论（包括回评、剧透标识）
-- 分类/排行榜
-- 获取本子/章节详情
-- 图片下载解码
-- 个人收藏夹
-- 接口加解密（APP的接口）
-
-## 安装教程
-
-> ⚠如果你没有安装过 Python，需要先前往 [Python 官网下载](https://www.python.org/downloads/) 再执行以下步骤。
-> **推荐使用 Python 3.14**
-
-* 通过pip官方源安装（推荐，并且更新也是这个命令）
-
-  ```shell
-  pip install jmcomic -U
-  ```
-* 通过源代码安装
-
-  ```shell
-  pip install git+https://github.com/hect0x7/JMComic-Crawler-Python
-  ```
-
-## 快速上手
-
-### 1. 下载本子方法
-
-只需要使用如下代码，就可以下载本子`JM123`的所有章节的图片：
-
-```python
-import jmcomic  # 导入此模块，需要先安装.
-
-jmcomic.download_album('123')  # 传入要下载的album的id，即可下载整个album到本地.
-
-# 也可以使用 Async API (详见教程: https://jmcomic.readthedocs.io/zh-cn/latest/tutorial/14_async_usage/)
-import asyncio
-
-asyncio.run(jmcomic.download_album_async('123'))
+```powershell
+cd JMComic
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -U pip
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m pip install pywebview
 ```
 
-上面的 `download_album`方法还有一个参数`option`，可用于控制下载配置，配置包括禁漫域名、网络代理、图片格式转换、插件等等。
+`pyproject.toml` 里的基础依赖是 `curl-cffi`、`pillow`、`pycryptodome`、`pyyaml`；HUD 额外需要 `pywebview`。
 
-你可能需要这些配置项。推荐使用配置文件创建option，用option下载本子，见下章：
+### 3. 配置 `option.yml`
 
-### 2. 使用option配置来下载本子
+把 `option.example.yml` 复制为 `option.yml`，至少填好账号与下载目录：
 
-1. 首先，创建一个配置文件，假设文件名为 `option.yml`
-
-   该文件有特定的写法，你需要参考这个文档 → [配置文件指南](./assets/docs/sources/option_file_syntax.md)
-
-   下面做一个演示，假设你需要把下载的图片转为png格式，你应该把以下内容写进`option.yml`
-
-```yml
-download:
-  image:
-    suffix: .png # 该配置用于把下载的图片转为png格式
+```powershell
+copy option.example.yml option.yml
 ```
 
-2. 第二步，运行下面的python代码
+> 没有 `option.yml` 时 HUD 会拒绝启动（它在项目根目录找这个文件）。
 
-```python
-import jmcomic
+### 4. 启动
 
-# 创建配置对象
-option = jmcomic.create_option_by_file('你的配置文件路径，例如 D:/option.yml')
-# 使用option对象来下载本子
-jmcomic.download_album(123, option)
-# 等价写法: option.download_album(123)
-```
+双击 **`启动HUD.cmd`**（或 `hud\start-hud.cmd`）。
 
-### 3. 使用命令行
+- 首次启动会请求管理员权限：TUN 模式、系统代理、VPN 内核都需要它；
+- 会在本地随机端口起一个 HTTP 服务（只监听 `127.0.0.1`），然后用 WebView2 打开；
+- 日志按会话写到 `logs\hud-<时间>-<pid>.log`，任务日志在 `logs\tasks\`。
 
-> [!TIP]
-> 如果只想下载本子，使用命令行会比上述方式更加简单直接
->
-> 例如，在windows上，直接按下 win+R 键，输入`jmcomic xxx`就可以下载本子。
+---
 
-示例：下载本子123的命令
-
-```sh
-jmcomic 123
-```
-
-同时下载本子123, 章节456的命令
-
-```sh
-jmcomic 123 p456
-```
-
-命令行模式也支持自定义option，你可以使用环境变量或者命令行参数：
-
-a. 通过命令行 --option 参数指定option文件路径
-
-```sh
-jmcomic 123 --option="D:/a.yml"
-```
-
-b. 命令行不改，而是配置环境变量 `JM_OPTION_PATH` 为option文件路径（推荐）
-
-> [!TIP]
-> 请自行google配置环境变量的方式，或使用powershell命令:  `setx JM_OPTION_PATH "D:/a.yml"` 重启后生效
-
-
-另外，`jmcomic` 还提供了一个美观的进度条能力，默认是开启的，但是需要你手动安装一个额外依赖 `pip install rich`。效果如下：
-
-![jmcomic 命令行下载进度](./assets/docs/sources/images/download_progress_terminal.png)
-
-详细开启方法参考文档：[启用美观的下载进度条](assets/docs/sources/tutorial/15_download_progress.md)
-
-### 4. 查看本子详情（jmv 命令）
-
-> [!NOTE]
-> `jmv` 命令用于快速查看本子详情，不做下载。
->
-> **适用场景**：在某些网站上看到一串*神秘车号*，想快速看看具体是啥本子。此时只需copy原文本，按下 win+R，输入`jmv [粘贴内容]`即可
->
-> 支持从任意文本中提取数字作为车号，方便直接粘贴各种格式的车号。
-
-示例：
-
-```sh
-# 直接输入车号
-jmv 350234
-
-# 从混合文本中提取数字（提取出 350234）
-jmv 350谁还没看过234
-
-# 指定option文件（也支持环境变量，用法同上）
-jmv 350234 --option="D:/a.yml"
-
-# 支持一次查询多个车号，-y 参数跳过回车确认，--json 输出结构化 JSON（完整参数见 jmv -h）
-jmv 350234 JM438516 -y
-jmv 350234 --json
-```
-
-输出效果：
+## 目录结构
 
 ```text
-🔍 正在查询 禁漫车号 - [350234] 的详情...
-
-──────────────────────────────────────────────────
-  📖 标题:  xxx
-  🆔 ID:    JM350234
-  🔗 链接:  https://18comic.vip/album/350234/
-  ✍️ 作者:  Author1, Author2
-──────────────────────────────────────────────────
-  📅 发布日期:  2022-06-15
-  📅 更新日期:  2023-01-01
-  📄 总页数:    50
-  👀 观看:      2M
-  ❤️ 点赞:     77K
-  💬 评论:      9801
-──────────────────────────────────────────────────
-  🏷️ 标签:  标签1, 标签2, ...
-  🎭 人物:  角色A, 角色B, ...
-  📚 作品:  作品1, 作品2, ...
-──────────────────────────────────────────────────
-  📑 章节 (2):
-     第1話  上  (id: 350234)
-     第2話  下  (id: 350235)
-──────────────────────────────────────────────────
-
-[运行结束] 请按回车键关闭窗口... (下次运行可附加 -y 参数跳过确认)
+JMComic/
+├─ 启动HUD.cmd            # 双击入口（调用 hud\start-hud.cmd）
+├─ option.yml             # 你的配置（不入库）
+├─ option.example.yml     # 配置示例
+├─ src/jmcomic/           # 上游下载内核（MIT）
+├─ hud/                   # 本项目新增的控制台
+│  ├─ app.py              # 启动器：HudApp + 本地 Server + WebView2 窗口
+│  ├─ core.py             # 业务层：任务队列、搜索、库、设置、SSE 事件
+│  ├─ server.py           # 本地 HTTP / SSE 路由
+│  ├─ vpn.py              # mihomo 内核、订阅、规则匹配、诊断
+│  ├─ schedule.py         # 五档节奏、流量预算、风控降档
+│  ├─ repair.py           # 缺页修复、车号解析
+│  └─ web/                # 前端（原生 JS，无构建步骤）
+├─ tests/manual/          # HUD 的离线用例（run_all.py 逐文件跑）
+├─ .hud/                  # 运行状态（VPN 配置、内核、WebView 数据，不入库）
+├─ bin/                   # mihomo.exe / wintun.dll（按需下载）
+├─ logs/  downloads/      # 日志与下载（不入库）
+├─ 部署说明.md            # 完整文档
+└─ CHANGELOG.md
 ```
 
-## 进阶使用
+---
 
-请查阅文档首页 → [jmcomic.readthedocs.io](https://jmcomic.readthedocs.io/zh-cn/latest)
+## VPN 模块要点
 
-或者查看github仓库的文档 → [github-repo-docs](https://github.com/hect0x7/JMComic-Crawler-Python/blob/master/assets/docs/sources/tutorial/0_common_usage.md)
+1. **安装内核**：VPN 页点「安装/更新内核」，从 GitHub Releases 下载 mihomo（自动走镜像与断点续传）。
+2. **导入订阅**：粘贴面板订阅链接。HUD 会用浏览器指纹请求；遇到 Cloudflare 人机验证会换指纹重试，遇到 Base64 节点列表会自动改 `?flag=clash` 再取一遍。也可以在面板里点「粘贴订阅内容」，把 YAML/Base64 直接贴进来。
+3. **启动**：点「启动」后内核监听 `127.0.0.1:7890`（混合端口），系统代理可单独开关。
+4. **TUN 模式**：需要管理员权限；缺 `wintun.dll` 时面板会提供「下载 wintun.dll」，也可以手动放到 `bin\wintun.dll`。
+5. **诊断**：点「诊断」会检查内核、控制台 API、系统代理、订阅、当前节点、直连/代理出口 IP，并生成一份可复制的报告。
+6. **节点**：支持测速、按延迟排序、搜索、记住上次选择；「测速并选最快」会自动切到延迟最低的节点。
 
-（提示：jmcomic提供了很多下载配置项，大部分的下载需求你都可以尝试寻找相关配置项或插件来实现。）
+> 订阅与节点属于个人敏感信息，本项目不会上传任何数据；`.hud/`、`option.yml`、`logs/` 都已在 `.gitignore` 中。
 
-## 项目特点
+---
 
-- **绕过Cloudflare的反爬虫**
-- **实现禁漫APP接口最新的加解密算法 (1.6.3)**
-- 支持**Async**和**Sync**两套 API
-- 用法多样：
+## 定时任务的五档节奏
 
-  - GitHub
-    Actions：网页上直接输入本子id就能下载（[教程：使用GitHub Actions下载禁漫本子](./assets/docs/sources/tutorial/1_github_actions.md)）
-  - 命令行：无需写Python代码，简单易用（[教程：使用命令行下载禁漫本子](./assets/docs/sources/tutorial/2_command_line.md)）
-  - Python代码：最本质、最强大的使用方式，需要你有一定的python编程基础
-- 支持**网页端**和**移动端**两种客户端实现，可通过配置切换（**移动端不限ip兼容性好，网页端限制ip地区但效率高**）
-- 支持**自动重试和域名切换**机制
-- 支持按下载任务维度结构化收集日志
-- **可配置性强**
+定时任务会按「档位」控制并发与间隔，并自动跟随 VPN 规则：
 
-  - 不配置也能使用，十分方便
-  - 配置可以从配置文件生成，支持多种文件格式
-  - 配置点有：`请求域名` `客户端实现` `是否使用磁盘缓存` `同时下载的章节/图片数量` `图片格式转换` `下载路径规则` `请求元信息（headers,cookies,proxies)` `中文繁/简转换`等
-- **可扩展性强**
+| 档位 | 图片/章节并发 | 章节间隔 | 长停顿 | 每日本数（软额度） | 每日批次（硬上限） |
+| --- | --- | --- | --- | --- | --- |
+| 🚚 大运 | 1 / 1 | 90–180s | 300–600s 每 2 本 | 10 | 2 |
+| 🚗 轿车（默认） | 2 / 1 | 60–120s | 240–420s 每 3 本 | 20 | 3 |
+| ✈️ 飞机 | 3 / 2 | 40–80s | 180–300s 每 4 本 | 30 | 5 |
+| 🚀 火箭 | 4 / 3 | 20–40s | 120–180s 每 5 本 | 50 | 8 |
+| ⚡ 闪电 | 6 / 4 | 10–20s | 无 | 100 | 12 |
 
-  - 支持自定义本子/章节/图片下载前后事件的回调函数
-  - 支持自定义类：`Downloader（负责调度）` `Option（负责配置）` `Client（负责请求）` `实体类`等
-  - 支持自定义日志、异常监听器
-  - **支持 Plugin 扩展，目前内置 21 个实用插件，包括**：`美观下载进度条`、`图片合并 PDF`、`一图流长图拼接`、`生成zip/7z压缩包`、`浏览器 Cookie 获取`、`订阅更新`、`收藏夹导出`、`封面下载`等。
+- **走代理自动降 1.5 档**，路由未知降 1 档；命中 403/429/风控特征再降 1 档，成功后每批缓慢回升 0.5 档。
+- 订阅规则把禁漫域名判成 `REJECT` 时，本批直接不跑。
+- 每日本数是**软额度**：超了不硬停，而是再降 0.5 档、本批只下 1 本；**每日批次才是硬上限**。
+- 还有每日流量预算（默认 50 GB，0 = 不限），按图片实际字节累计，超了当场停止本批。
+- 闪电档会显著提高被机场风控的概率，启用前需要勾选风险确认——这只是警告，不构成责任豁免。
 
-## 使用小说明
+---
 
-* 推荐使用 **Python 3.14**，目前 CI 只覆盖 Python 3.10 及以上版本。
-  > [!NOTE]
-  > Python 3.9 及更早版本均已结束官方支持 (EOL)，使用3.9及以下随时有可能遇到第三方库不兼容的问题。Python 3.9 仍保留安装兼容，但不再纳入 CI。
+## 下载任务与一键修复
 
-* 个人项目，文档和示例会有不及时之处，可以Issue提问。
+- 一次可提交最多 **200** 个车号/图片 ID；超过单任务上限 5 个时，按**平均**拆成多个任务（12 → 4/4/4，而不是 5/5/2）。
+- 「一键修复缺页」：扫描本地库 → 每本查官网页数 → 比对本地图片数 → 缺口从大到小自动排队修复；扫描可随时「停止比对」。
+- 修复同样遵守 5 个/任务的均分规则，且失败不会影响其它任务。
 
-## 项目文件夹介绍
+---
 
-* .github：GitHub Actions配置文件
-* assets：存放一些非代码的资源文件
+## 测试
 
-  * docs：项目文档
-  * option：存放配置文件
-* src：存放源代码
+HUD 的用例都是离线的，用项目解释器逐个文件跑（避免相互 monkeypatch 干扰）：
 
-  * jmcomic：`jmcomic`模块
-* tests：测试目录，存放测试代码，使用unittest
-* usage：用法目录，存放示例/使用代码
+```powershell
+.\.venv\Scripts\python.exe tests\manual\run_all.py
+```
 
-## 感谢以下项目
+前端用例（需要 Node）：
 
-### 图片分割算法代码+禁漫移动端API
+```powershell
+node tests\manual\test_memory_swr_ui.js
+node tests\manual\test_queue_ui.js
+# …… tests\manual\test_*_ui.js
+```
 
-<a href="https://github.com/tonquer/JMComic-qt">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github-readme-stats.vercel.app/api/pin/?username=tonquer&repo=JMComic-qt&theme=radical" />
-    <source media="(prefers-color-scheme: light)" srcset="https://github-readme-stats.vercel.app/api/pin/?username=tonquer&repo=JMComic-qt" />
-    <img alt="Repo Card" src="https://github-readme-stats.vercel.app/api/pin/?username=tonquer&repo=JMComic-qt" />
-  </picture>
-</a>
+---
 
-## used by 项目
+## 常见问题
 
-<a href="https://github.com/hect0x7/JMComic-Crawler-Python/network/dependents">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/used-by/showcase/zh-CN-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/used-by/showcase/zh-CN-light.svg" />
-    <img width="100%" alt="使用 jmcomic 的项目" src="https://raw.githubusercontent.com/hect0x7/hect0x7/used-by/showcase/zh-CN-light.svg" />
-  </picture>
-</a>
+**顶栏显示「系统代理」但下载很慢？**
+说明 JMComic 自己没有接管代理，请求还在直连。到「代理」页点「接管 JMComic」，顶栏会变成「代理」。
 
-## 配套项目
+**顶栏显示「代理未连通」？**
+`option.yml` 里写的代理端口没有在监听。启动 VPN，或把代理改成实际在用的地址。
 
-我基于 `jmcomic` 构建的三个配套项目：**本地阅读、AI 交互、安卓APK归档**
+**订阅导入失败，提示 Cloudflare 验证？**
+先用浏览器打开一次面板完成人机验证；还不行就在停用 VPN 的情况下重试，或者用面板的「一键导入 → Clash」把配置保存成 `.yaml`，在 HUD 里填本机文件路径。
 
-| 项目 | 定位 |
-| :---: | :--- |
-| <a href="https://github.com/hect0x7/jm-view-server"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jm-view-server-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jm-view-server.svg" /><img width="340" alt="jm-view-server" src="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jm-view-server.svg" /></picture></a> | **📖 本地看本神器**<br>用浏览器看本<br>支持**下拉 / 单页 / 无缝双页**阅读与**局域网手机躺床看**。<br>🚀 `pip install jm-view-server && jms` |
-| <a href="https://github.com/hect0x7/jmcomic-ai"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jmcomic-ai-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jmcomic-ai.svg" /><img width="340" alt="jmcomic-ai" src="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-jmcomic-ai.svg" /></picture></a> | **🤖 Skills & MCP 集成**<br>提供 **Skills + CLI** 与 **MCP** 双路线接入 Claude Code / Codex 等，<br>无需记车号写配置，自然语言搜本、查评论排雷、下载转 PDF。<br>🚀 `pip install jmcomic-ai` · [查看接入指南](https://github.com/hect0x7/jmcomic-ai) |
-| <a href="https://github.com/hect0x7/JMComic-APK"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-JMComic-APK-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-JMComic-APK.svg" /><img width="340" alt="JMComic-APK" src="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/pin-JMComic-APK.svg" /></picture></a> | **📱 禁漫官方移动端安装包自动追踪**<br>基于 `jmcomic` 由 GitHub Actions 定时检测禁漫 Android 客户端，<br>自动归档最新官方 APK 至 Releases（附 iOS 安装指引）。<br>🚀 [前往 Releases 下载最新 APK](https://github.com/hect0x7/JMComic-APK/releases/latest) |
+**TUN 模式开不起来？**
+需要管理员权限 + `bin\wintun.dll`。在 VPN 页点「下载 wintun.dll」，或用管理员身份重新启动 HUD。
 
-## Star History
+**下载进度一直不动？**
+看 `logs\tasks\` 下对应任务的日志；图片级别的「下载完成 / 已存在」都会记在里面。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/star-history-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/star-history.svg" />
-  <img width="100%" alt="jmcomic 生态 Star History" src="https://raw.githubusercontent.com/hect0x7/hect0x7/output/profile/star-history.svg" />
-</picture>
+---
+
+## 致谢与许可
+
+- 上游：[JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)，MIT，© 2023 hect0x7
+- 内核：[mihomo](https://github.com/MetaCubeX/mihomo)（GPL-3.0），由 HUD 在用户本机按需下载，不随仓库分发
+- TLS 指纹：[curl_cffi](https://github.com/lexiforest/curl_cffi)（MIT）
+- TUN 驱动：[wintun](https://www.wintun.net/)（GPL-2.0），按需下载，不随仓库分发
+
+本仓库代码同样以 MIT 许可提供，完整署名见 [CREDITS.md](./CREDITS.md)。
