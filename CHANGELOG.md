@@ -6,6 +6,34 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.4] - 2026-11-29
+
+### Summary
+
+界面架构合并：顶栏从 7 个页签收缩到 5 个——「定时」并入「下载」页，「VPN」并入「代理」页。
+功能、接口和快捷键全部不变，只是把同一条链路上的东西放进同一个页面：下载和调度都在「下载」，
+代理设置和 VPN 内核都在「代理」。
+
+### Changed
+
+- 顶栏页签：搜索 / 库 / 下载 / 代理 / 设置（原 搜索 / 库 / 下载 / 定时 / VPN / 代理 / 设置）。
+- 「下载」页在原有新建下载、当前任务、下载队列之后，追加分隔条与整块「安全定时任务」（含五档节奏、
+  流量预算、任务列表）；打开下载页会同时刷新队列与调度。
+- 「代理」页改为「当前网络」在上、VPN 分区在下：mihomo 内核、订阅、节点、接管 JMComic 四张卡片
+  原样搬入，分隔条标注「VPN（mihomo）」。
+- `switchTab()` 支持旧页签名：`schedule` 自动落到「下载」，`vpn` 自动落到「代理」，
+  旧书签或脚本调用不会白屏。
+- 页签轮询条件从 `#tab-schedule` / `#tab-vpn` 改为 `#tab-download` / `#tab-proxy`。
+- 样式新增 `.panel-divider`（虚线上边框 + 标题 + 灰色说明），用于页内分区。
+
+### Tests
+
+- 新增 `tests/manual/test_tabs_ui.js`：页签与面板一一对应、只剩 5 个、定时卡片位于下载页内、
+  VPN 卡片位于代理页内且排在「当前网络」之后、旧面板 id 已清除、`switchTab('vpn')` / `switchTab('schedule')`
+  按别名激活正确面板并触发对应刷新。
+- `run_all.py` 45 个文件全通过；10 个前端 UI 测试全通过；`node --check` 通过；
+  `check_html.py` 227 个 id、5 个 section、无重复无错误。
+
 ## [2.0.3] - 2026-11-29
 
 ### Summary

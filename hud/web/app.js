@@ -190,15 +190,17 @@ async function copyText(text) {
 
 /* ---------------------------------------------------------------- Tab / 窗口 */
 
+/* 2.0.4 起「定时」并入下载页、「VPN」并入代理页；旧页签名仍然可用。 */
+const TAB_ALIAS = { schedule: 'download', vpn: 'proxy' };
+
 function switchTab(name) {
-  $$('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
-  $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + name));
-  if (name === 'library') enterLibrary();
-  if (name === 'download') refreshQueue();
-  if (name === 'schedule') loadSchedule(true);
-  if (name === 'settings') switchSettingsGroup(state.settingsGroup);
-  if (name === 'proxy') refreshProxyStatus();
-  if (name === 'vpn') refreshVpn(true);
+  const target = TAB_ALIAS[name] || name;
+  $$('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === target));
+  $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + target));
+  if (target === 'library') enterLibrary();
+  if (target === 'download') { refreshQueue(); loadSchedule(true); }
+  if (target === 'settings') switchSettingsGroup(state.settingsGroup);
+  if (target === 'proxy') { refreshProxyStatus(); refreshVpn(true); }
 }
 
 /* 设置页按模块分组，避免所有面板同时铺开；每个模块只刷新自己的状态。 */
@@ -4355,10 +4357,10 @@ async function init() {
   setInterval(poll, 700);
   setInterval(refreshStatus, 12000);
   setInterval(() => {
-    if ($('#tab-schedule').classList.contains('active')) loadSchedule(true);
+    if ($('#tab-download').classList.contains('active')) loadSchedule(true);
   }, 4000);
   setInterval(() => {
-    if ($('#tab-vpn').classList.contains('active')) refreshVpn(false);
+    if ($('#tab-proxy').classList.contains('active')) refreshVpn(false);
   }, 5000);
 }
 

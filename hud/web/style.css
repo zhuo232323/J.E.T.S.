@@ -190,6 +190,18 @@ button, input, select { font-family: inherit; }
 .panel.active { display: block; animation: fade 0.18s ease; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
+/* 合并后的页签内部用分隔条分区：下载页里的定时任务、代理页里的 VPN。 */
+.panel-divider {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 18px 2px 10px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line-strong);
+}
+.panel-divider span { color: var(--text); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
+.panel-divider i { font-style: normal; color: var(--muted); font-size: 11px; }
+
 /* ---------------------------------------------------------------- 搜索 */
 
 .searchbar { display: flex; gap: 8px; align-items: center; }

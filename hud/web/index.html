@@ -34,8 +34,6 @@
     <button class="tab active" data-tab="search">搜索</button>
     <button class="tab" data-tab="library">库</button>
     <button class="tab" data-tab="download">下载</button>
-    <button class="tab" data-tab="schedule">定时</button>
-    <button class="tab" data-tab="vpn">VPN</button>
     <button class="tab" data-tab="proxy">代理</button>
     <button class="tab" data-tab="settings">设置</button>
   </nav>
@@ -162,7 +160,7 @@
           <button class="btn danger ghost" id="btnRepairScanStop" hidden>停止比对</button>
           <span class="meta" id="repairScanMeta">按车号并查详情，把页数不够的本子排进修复队列</span>
         </div>
-        <div class="hint">一次只跑一个任务、按加入顺序执行；单次最多 200 个，超过会自动平均拆成多个任务（每个任务最多 5 个）。手动下载沿用 option.yml 的线程设置，定时任务按「定时任务」里的节奏档位跑（默认图 2 / 章节 1，走代理自动降档）。</div>
+        <div class="hint">一次只跑一个任务、按加入顺序执行；单次最多 200 个，超过会自动平均拆成多个任务（每个任务最多 5 个）。手动下载沿用 option.yml 的线程设置，定时任务按本页「定时任务」分区的节奏档位跑（默认图 2 / 章节 1，走代理自动降档）。</div>
       </div>
       <div class="card task-card" id="taskCard">
         <div class="task-head">
@@ -192,10 +190,9 @@
         </div>
         <div class="queue-list" id="queueList"></div>
       </div>
-    </section>
 
-    <!-- 定时任务 -->
-    <section class="panel" id="tab-schedule">
+      <div class="panel-divider"><span>定时任务</span><i>调度节奏、五档策略与流量守门</i></div>
+
       <div class="card">
         <div class="row-head">
           <div>
@@ -233,8 +230,30 @@
       </div>
     </section>
 
-    <!-- VPN -->
-    <section class="panel" id="tab-vpn">
+    <!-- 代理（含 VPN） -->
+    <section class="panel" id="tab-proxy">
+      <div class="card">
+        <div class="section-title">当前网络</div>
+        <div class="kv">
+          <div><span>option.yml</span><b id="proxyConfigured">—</b></div>
+          <div><span>系统代理</span><b id="proxySystem">—</b></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn primary" id="btnProxyScan">扫描本机代理</button>
+          <button class="btn ghost" id="btnProxyTest">实测网络</button>
+          <button class="btn ghost" id="btnProxySystem">跟随系统</button>
+          <button class="btn ghost" id="btnProxyOff">不用代理</button>
+        </div>
+        <div class="downloadbar" style="margin-top:10px">
+          <input id="proxyInput" type="text" placeholder="手动地址：127.0.0.1:7890 / clash / socks5h://127.0.0.1:1080" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnProxyApply">应用</button>
+        </div>
+        <div class="hint">扫描会检查系统代理、环境变量和常见端口，并逐个实测；确认可用才写入配置。</div>
+      </div>
+      <div class="list" id="proxyResults"></div>
+
+      <div class="panel-divider"><span>VPN（mihomo）</span><i>内核、订阅、节点与接管 JMComic</i></div>
+
       <div class="card">
         <div class="section-title">mihomo 内核</div>
         <div class="kv">
@@ -349,29 +368,6 @@
         </div>
         <div class="hint">在 Windows 启动文件夹放一个启动项。</div>
       </div>
-    </section>
-
-    <!-- 代理 -->
-    <section class="panel" id="tab-proxy">
-      <div class="card">
-        <div class="section-title">当前网络</div>
-        <div class="kv">
-          <div><span>option.yml</span><b id="proxyConfigured">—</b></div>
-          <div><span>系统代理</span><b id="proxySystem">—</b></div>
-        </div>
-        <div class="row-actions">
-          <button class="btn primary" id="btnProxyScan">扫描本机代理</button>
-          <button class="btn ghost" id="btnProxyTest">实测网络</button>
-          <button class="btn ghost" id="btnProxySystem">跟随系统</button>
-          <button class="btn ghost" id="btnProxyOff">不用代理</button>
-        </div>
-        <div class="downloadbar" style="margin-top:10px">
-          <input id="proxyInput" type="text" placeholder="手动地址：127.0.0.1:7890 / clash / socks5h://127.0.0.1:1080" autocomplete="off" spellcheck="false">
-          <button class="btn primary" id="btnProxyApply">应用</button>
-        </div>
-        <div class="hint">扫描会检查系统代理、环境变量和常见端口，并逐个实测；确认可用才写入配置。</div>
-      </div>
-      <div class="list" id="proxyResults"></div>
     </section>
 
     <!-- 设置 -->
