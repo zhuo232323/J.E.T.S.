@@ -8,11 +8,12 @@
 import os
 import re
 import time
+import unicodedata
 
 from . import tags as tagbook
 
 ALBUM_MARK_RE = re.compile(r"\[JM(\d{4,})\]", re.I)
-BARE_ID_RE = re.compile(r"^(?:JM)?([0-9]{4,})$", re.I)
+BARE_ID_RE = re.compile(r"^(?:JM)?(\d{4,})$", re.I)
 TIME_RE = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?")
 
 SORTS = ("time", "id", "title", "size", "count")
@@ -24,18 +25,43 @@ def _basename(rel):
     return str(rel or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
 
 
+def ascii_digits(text):
+    """把 Unicode 十进制数字规整成 ASCII 数字；含非数字字符时返回 None。
+
+    中文输入法很容易打出全角数字（``１２３４５６``）。如果直接当车号存下来，
+    请求会带着这种字符发出去（站点只会回 404），目录名也会写成
+    ``[JM１２３４５６]`` 而跟库里其它记录对不上。这里只接受 Unicode 的
+    十进制数字（Nd）；``²``、``①`` 这类「看起来像数字」的字符返回 None，
+    而不是硬当成 2 / 1。
+    """
+    chars = []
+    for char in str(text or ""):
+        if "0" <= char <= "9":
+            chars.append(char)
+            continue
+        digit = unicodedata.decimal(char, None)
+        if digit is None:
+            return None
+        chars.append(str(digit))
+    return "".join(chars)
+
+
 def album_id_of(name):
     """从目录名里取车号：`标题 [JM350234]` 或纯数字目录名。"""
     text = str(name or "")
     match = ALBUM_MARK_RE.search(text)
     if match:
-        return match.group(1)
+        value = ascii_digits(match.group(1))
+        if value:
+            return value
     return bare_id(text)
 
 
 def bare_id(name):
     match = BARE_ID_RE.match(str(name or "").strip())
-    return match.group(1) if match else ""
+    if not match:
+        return ""
+    return ascii_digits(match.group(1)) or ""
 
 
 def strip_mark(name):

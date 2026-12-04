@@ -28,6 +28,8 @@ from pathlib import Path
 
 import jmcomic
 
+from . import library as library_index
+
 LOG = logging.getLogger("jmhud.schedule")
 
 # ---------------------------------------------------------------- 安全策略（硬编码，不提供放宽入口）
@@ -1126,12 +1128,14 @@ class ScheduleManager:
             if any(sep in token for sep in ("-", "~", "－", "–", "—")):
                 raise ValueError("号段格式不正确或范围过大：%s（只支持纯数字小号段，如 350234-350238）" % token)
             prefix = ""
-            digits = token
+            body = token
             if token.lower().startswith("p"):
-                prefix, digits = "p", token[1:]
-            if not digits.isdigit() or not (1 <= len(digits) <= 12):
+                prefix, body = "p", token[1:]
+            # 全角/阿拉伯-印度数字统一规整成 ASCII；『²』这类字符直接拒绝。
+            digits = library_index.ascii_digits(body)
+            if digits is None or not (1 <= len(digits) <= 12):
                 raise ValueError("车号格式不正确：%s" % token)
-            item = prefix + digits.lstrip("0") if digits.lstrip("0") else prefix + "0"
+            item = prefix + (digits.lstrip("0") or "0")
             if item not in tokens:
                 tokens.append(item)
         if not tokens:

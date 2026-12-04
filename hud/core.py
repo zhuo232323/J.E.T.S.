@@ -410,21 +410,36 @@ def parse_ids(text):
     albums, photos = [], []
     ranged = False
     for token in tokens:
-        if token.lower().startswith("p") and token[1:].isdigit():
-            photos.append(token[1:])
-        elif token.lower().startswith("a") and token[1:].isdigit():
-            albums.append(token[1:])
-        elif RANGE_ID_RE.fullmatch(token):
-            start, end = RANGE_ID_RE.fullmatch(token).groups()
-            start, end = int(start), int(end)
+        lower = token.lower()
+        if lower[:1] in ("p", "a") and token[1:].isdigit():
+            # 全角数字也要收下（输入法很容易打出１２３），但『²』这类字符拒绝。
+            digits = library_index.ascii_digits(token[1:])
+            if digits is None:
+                raise ValueError("车号只能是数字：%s" % token)
+            if lower.startswith("p"):
+                photos.append(digits)
+            else:
+                albums.append(digits)
+            continue
+        range_match = RANGE_ID_RE.fullmatch(token)
+        if range_match:
+            # int() 会把全角/阿拉伯-印度数字一并规整成 ASCII。
+            start, end = (int(part) for part in range_match.groups())
             if start > end:
                 raise ValueError("号段起点不能大于终点：%s" % token)
             if end - start + 1 > MAX_SUBMIT_IDS:
                 raise ValueError("号段一次最多 %d 个；更大的范围请拆开下载" % MAX_SUBMIT_IDS)
             albums.extend(str(i) for i in range(start, end + 1))
             ranged = True
+            continue
+        value = JmcomicText.parse_to_jm_id(token)
+        digits = library_index.ascii_digits(value)
+        if digits is not None:
+            albums.append(digits)
+        elif str(value).isdigit():
+            raise ValueError("车号只能是数字：%s" % token)
         else:
-            albums.append(JmcomicText.parse_to_jm_id(token))
+            albums.append(value)
     if ranged and len(albums) + len(photos) > MAX_SUBMIT_IDS:
         raise ValueError("号段一次最多 %d 个；更大的范围请拆开下载" % MAX_SUBMIT_IDS)
     if len(albums) + len(photos) > MAX_SUBMIT_IDS:
@@ -515,8 +530,9 @@ def sanitize_folder_name(name):
 def album_folder_name(title, album_id, append_id=True):
     """生成本子一级目录名；开启时在末尾追加 `` [JM<id>]``。"""
     name = sanitize_folder_name(title)
-    album_id = str(album_id or "").strip()
-    if not append_id or not album_id.isdigit():
+    # 全角/阿拉伯-印度数字统一写成 ASCII，避免出现 [JM１２３４] 这种目录名。
+    album_id = library_index.ascii_digits(str(album_id or "").strip())
+    if not append_id or not album_id:
         return name
     if ALBUM_ID_MARK_RE.search(name):
         return name
