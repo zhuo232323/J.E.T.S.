@@ -6,6 +6,53 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.15] - 2026-12-04
+
+### Summary
+
+一轮「全面体检」：把并发状态、落盘失败语义、接口方法与错误响应、VPN 退出行为、窗口最小
+高度这几类「平时看不出来、一到边界就出问题」的缺陷一起修掉。重点是状态文件（`auth.json`、
+`option.yml`、`checkin.json`）的读-改-写不再互相覆盖、写失败不再假装成功；退出 HUD 不再
+误杀由命令行启动的 VPN；窗口拉矮不再把主区域挤成 0 高度。
+
+### Fixed
+
+- `hud/core.py`：`auth.json` 的读-改-写加锁（`_AUTH_CACHE_LOCK`）并改原子写，登录写
+  cookies 与切换「自动登录」同时发生不再丢字段；`set_auto_login()`、`clear_account()`
+  也纳入 `_account_lock`。
+- `hud/core.py`：退出登录写 `option.yml` 失败时抛「退出登录失败：…」，不再返回成功导致
+  重启后旧登录态「复活」。
+- `hud/core.py`：`save_settings()` 全程持 `_settings_lock`、`option.yml` 改原子写，两个
+  设置请求同时提交不会再丢字段或写坏文件。
+- `hud/checkin.py`：`run()` 在 `finally` 统一复位 `_busy`，运行中/结果/异常任一步落盘失败
+  都不会让签到永久卡住；落盘错误转成可重试的 `CheckinError`；中间文件名带 pid 防撞。
+- `hud/vpn.py` + `hud/core.py`：退出 HUD 只在「run.json 的 owner 是自己」或本进程子进程
+  仍在跑时才停止内核，由 `_tools\vpn_cli.py` 等外部 owner 启动的 VPN 不再被误杀；自动
+  恢复失败不再清掉恢复标记，下次启动仍会继续尝试。
+- `hud/server.py`：`/api/events` 改用 `EventBus.snapshot()` 原子取「序号 + 事件」，轮询
+  不再重复投递；已知路径用错方法返回 `405` 并带 `Allow` 头（原来一律 404）；请求体不是
+  JSON 对象返回 `400`「请求体必须是 JSON 对象」（原来 500 并回显内部异常文本）；500 只回
+  「服务器内部错误，请查看 HUD 日志」；`Server.stop()` 关闭监听 socket 并等线程退出，
+  端口立即释放且可重复调用。
+- `hud/core.py` + `hud/app.py` + `hud/web/style.css`：窗口最小高度从 84 改成分模式——
+  普通模式 260（标题栏 46 + 页签 40 + 控制台 132 + 一行内容），精简模式仍是 84，切换时
+  按 DPI 缩放改 winforms 的 `MinimumSize`；极矮窗口下 CSS 兜底先让出控制台与页签，主区域
+  不再被挤成 0 高度。
+
+### Tests
+
+- 新增 `tests/manual/test_state_consistency.py`（8 用例）：并发读改写不丢字段、原子写失败
+  不留 `.tmp`、退出登录落盘失败报错、`save_settings` 串行、签到三种落盘失败都能复位 busy。
+- 新增 `tests/manual/test_window_layout.py`（9 用例）：常量与 `app.py`/CSS 接线、首次交互
+  应用普通最小高度、DPI 缩放、精简往返、后端无 `MinimumSize` 时降级、最小高度可用。
+- 新增 `tests/manual/test_routes_method.py`：路由表与源码字面量一致（28 GET / 65 POST）、
+  事件轮询不重投、405 + `Allow`、非对象请求体 400、内部错误 500 不回显、`stop()` 后端口
+  立即可复用且幂等。
+- 扩展 `tests/manual/test_vpn_resume.py`（11 用例）：恢复失败保留标记、外部 owner 不被停、
+  自己的 run.json 会停并记恢复标记、无 owner 的旧 run.json 不动。
+- `tests\manual\run_all.py --js`：全绿（53 Python + 17 Node，共 70 个）；`check_html.py`
+  236 个 id 无重复。
+
 ## [2.0.14] - 2026-12-04
 
 ### Summary

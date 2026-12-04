@@ -1059,6 +1059,15 @@ pre.diag {
 .app.compact .brand-text small { display: none; }
 .app.compact .winbtn[data-win="compact"] svg { transform: rotate(180deg); }
 
+/* 窗口被拉得很矮时（普通模式最小高度靠后端限制，这里是兜底）先让出控制台和
+   页签，别让固定高度把 .main 挤成 0；精简模式本来就隐藏这两块。 */
+@media (max-height: 320px) {
+  .app:not(.compact) .console { display: none; }
+}
+@media (max-height: 240px) {
+  .app:not(.compact) .tabs { display: none; }
+}
+
 @media (max-width: 720px) {
   .searchbar { flex-wrap: wrap; }
   .searchbar input { flex-basis: 100%; }

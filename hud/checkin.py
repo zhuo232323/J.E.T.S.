@@ -59,10 +59,17 @@ class CheckinManager:
         payload = dict(self._data)
         payload["updated_at"] = time.time()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        os.replace(tmp, self.path)
+        tmp = self.path.with_name("%s.%d.tmp" % (self.path.name, os.getpid()))
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            os.replace(tmp, self.path)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
 
     def status(self):
         with self._lock:
@@ -216,42 +223,58 @@ class CheckinManager:
             if self._busy:
                 raise CheckinError("签到正在进行，请稍候")
             self._busy = True
-            self._data.update({
-                "state": "running",
-                "message": "正在签到…",
-                "user_id": user_id,
-                "date": date.today().isoformat(),
-            })
-            self._save_locked()
+        # 从置 busy 开始就必须保证收尾：否则一次落盘失败会让 busy 永远为 True，
+        # 之后本进程的所有手动/自动签到都只能重启 HUD 才能恢复。
         try:
-            state, message, verified, uncertain, source = self._perform(user_id)
-        except Exception as exc:  # noqa: BLE001
-            message = str(exc) or type(exc).__name__
+            try:
+                with self._lock:
+                    self._data.update({
+                        "state": "running",
+                        "message": "正在签到…",
+                        "user_id": user_id,
+                        "date": date.today().isoformat(),
+                    })
+                    self._save_locked()
+            except OSError as exc:
+                LOG.warning("签到状态写入失败", exc_info=True)
+                raise CheckinError("签到状态写入失败，请检查磁盘空间或目录权限") from exc
+            try:
+                state, message, verified, uncertain, source = self._perform(user_id)
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc) or type(exc).__name__
+                with self._lock:
+                    self._data.update({
+                        "state": "error",
+                        "message": message,
+                        "at": time.time(),
+                        "date": date.today().isoformat(),
+                        "user_id": user_id,
+                        "verified": False,
+                        "source": "",
+                    })
+                    try:
+                        self._save_locked()
+                    except OSError:
+                        LOG.warning("签到失败状态写入失败", exc_info=True)
+                raise CheckinError(message) from exc
+            try:
+                with self._lock:
+                    self._data.update({
+                        "state": state,
+                        "message": message,
+                        "at": time.time(),
+                        "date": date.today().isoformat(),
+                        "user_id": user_id,
+                        "verified": verified,
+                        "source": source,
+                    })
+                    self._save_locked()
+            except OSError as exc:
+                LOG.warning("签到结果写入失败", exc_info=True)
+                raise CheckinError("签到结果写入失败，请检查磁盘空间或目录权限") from exc
+        finally:
             with self._lock:
-                self._data.update({
-                    "state": "error",
-                    "message": message,
-                    "at": time.time(),
-                    "date": date.today().isoformat(),
-                    "user_id": user_id,
-                    "verified": False,
-                    "source": "",
-                })
-                self._save_locked()
                 self._busy = False
-            raise CheckinError(message) from exc
-        with self._lock:
-            self._data.update({
-                "state": state,
-                "message": message,
-                "at": time.time(),
-                "date": date.today().isoformat(),
-                "user_id": user_id,
-                "verified": verified,
-                "source": source,
-            })
-            self._save_locked()
-            self._busy = False
         LOG.info("签到结果 uid=%s state=%s verified=%s source=%s message=%s",
                  user_id, state, verified, source, message)
         return dict(self.status(), performed=True, skipped="")

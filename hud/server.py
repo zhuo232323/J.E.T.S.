@@ -22,6 +22,41 @@ STATIC_TYPES = {
     ".ico": "image/x-icon",
 }
 
+# 已注册的接口路径，按允许的方法分组：路径存在但方法用错时返回 405 + Allow，
+# 而不是含糊的 404「未知接口」。改路由时要同步这里，
+# tests/manual/test_routes_method.py 会扫描源码校验两个集合与路由字面量一致。
+GET_PATHS = frozenset({
+    "/api/status", "/api/events", "/api/library", "/api/library/duplicates",
+    "/api/tags", "/api/download/queue", "/api/repair/scan", "/api/core",
+    "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
+    "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
+    "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
+    "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
+    "/api/vpn/backup", "/api/logs/tail", "/api/logs/level",
+})
+POST_PATHS = frozenset({
+    "/api/search", "/api/ranking", "/api/local", "/api/library/enrich",
+    "/api/album", "/api/download", "/api/library/repair", "/api/repair/scan",
+    "/api/repair/scan/cancel", "/api/core/check", "/api/core/update",
+    "/api/download/queue", "/api/download/cancel", "/api/download/clear",
+    "/api/cancel", "/api/proxy/scan", "/api/proxy/apply", "/api/proxy/test",
+    "/api/vpn/install", "/api/vpn/start", "/api/vpn/stop", "/api/vpn/sub",
+    "/api/vpn/delays", "/api/vpn/select", "/api/vpn/mode", "/api/vpn/settings",
+    "/api/vpn/system-proxy", "/api/vpn/jmcomic", "/api/vpn/open",
+    "/api/vpn/restore", "/api/vpn/best", "/api/vpn/wintun", "/api/vpn/autostart",
+    "/api/account/save", "/api/account/login", "/api/account/logout",
+    "/api/account/clear", "/api/account/auto-login", "/api/account/checkin",
+    "/api/account/auto-checkin", "/api/translate/settings", "/api/translate",
+    "/api/cover/settings", "/api/memory/settings", "/api/memory/limits",
+    "/api/memory/clear", "/api/network/optimize", "/api/network/manual",
+    "/api/settings", "/api/prefs", "/api/library/rename", "/api/library/delete",
+    "/api/library/delete-duplicates", "/api/library/mkdir", "/api/library/reveal",
+    "/api/library/append-ids", "/api/library/import/pick",
+    "/api/library/import/scan", "/api/library/import/run", "/api/open",
+    "/api/window", "/api/logs/open", "/api/logs/level", "/api/diagnostics",
+    "/api/postprocess",
+})
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -48,17 +83,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control if cache or etag else "no-store")
+        if getattr(self, "_allow", None):
+            self.send_header("Allow", self._allow)
         if etag:
             self.send_header("ETag", etag)
         self.end_headers()
         if body:
             self.wfile.write(body)
 
-    def _json(self, data, status=200):
+    def _json(self, data, status=200, allow=None):
+        if allow:
+            self._allow = allow
         self._send(status, json.dumps(core.jsonable(data), ensure_ascii=False))
 
-    def _error(self, message, status=400):
-        self._json({"ok": False, "error": str(message)}, status)
+    def _error(self, message, status=400, allow=None):
+        self._json({"ok": False, "error": str(message)}, status, allow=allow)
 
     def _file(self, path, content_type=None, cache=False):
         try:
@@ -76,15 +115,21 @@ class Handler(BaseHTTPRequestHandler):
         if not raw:
             return {}
         try:
-            return json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise ValueError("请求体不是合法 JSON")
+        if not isinstance(data, dict):
+            # 所有 POST 接口都用 body.get(...)，非对象（[]、"x"、1、null）会变成
+            # 内部 AttributeError 500；这里直接按客户端参数错误处理。
+            raise ValueError("请求体必须是 JSON 对象")
+        return data
 
     # ---------- 路由
 
     def do_GET(self):
         started = time.time()
         self._status = 200
+        self._allow = None
         path = self.path
         token = logging_setup.set_request_id(logging_setup.new_request_id())
         try:
@@ -101,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(e), 400)
         except Exception as e:  # noqa: BLE001
             self.logger.exception("GET %s 未处理异常", path)
-            self._error("%s: %s" % (type(e).__name__, e), 500)
+            self._error("服务器内部错误，请查看 HUD 日志", 500)
         finally:
             self._log_request("GET", path, started)
             logging_setup.reset_request_id(token)
@@ -109,6 +154,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         started = time.time()
         self._status = 200
+        self._allow = None
         path = self.path
         token = logging_setup.set_request_id(logging_setup.new_request_id())
         try:
@@ -123,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(e), 400)
         except Exception as e:  # noqa: BLE001
             self.logger.exception("POST %s 未处理异常", path)
-            self._error("%s: %s" % (type(e).__name__, e), 500)
+            self._error("服务器内部错误，请查看 HUD 日志", 500)
         finally:
             self._log_request("POST", path, started)
             logging_setup.reset_request_id(token)
@@ -147,7 +193,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.status())
         if path == "/api/events":
             since = int(query.get("since") or 0)
-            return self._json({"seq": app.events.seq, "events": app.events.since(since)})
+            seq, events = app.events.snapshot(since)
+            return self._json({"seq": seq, "events": events})
         if path == "/api/library":
             return self._json(app.library(
                 query.get("sort", "time"), query.get("order", ""),
@@ -213,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.log_tail(query.get("lines", 200)))
         if path == "/api/logs/level":
             return self._json({"level": app.status().get("log_level")})
+        if path in POST_PATHS:
+            return self._error("方法不允许：该接口只支持 POST", 405, allow="POST")
         return self._error("未知接口", 404)
 
     def _api_post(self, path, body):
@@ -435,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.diagnostics())
         if path == "/api/postprocess":
             return self._json(app.postprocess(body.get("rel", ""), body.get("kind", "zip")))
+        if path in GET_PATHS:
+            return self._error("方法不允许：该接口只支持 GET", 405, allow="GET")
         return self._error("未知接口", 404)
 
     def _log_request(self, method, path, started):
@@ -492,3 +543,15 @@ class Server:
             self.httpd.shutdown()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            # 只 shutdown() 不会释放监听 socket：同一进程里再起 server 会
+            # 拿到「地址已在使用」（winerror 10048），端口也一直占着。
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+        thread = getattr(self, "thread", None)
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            try:
+                thread.join(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass

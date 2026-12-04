@@ -100,6 +100,11 @@ QUEUE_GAP_SECONDS = 3.0
 MAX_TASK_IDS = 5
 # 一次提交的总数上限：超过就先拆任务，而不是直接拒绝。
 MAX_SUBMIT_IDS = 200
+# 窗口最小尺寸：普通模式要装得下标题栏 46 + 页签 40 + 控制台 132 和至少一行内容，
+# 否则 .main（overflow:hidden）会被挤成 0 高度，界面看着就像「打不开」。
+# 精简模式只留标题栏，所以只在切换时临时把最小高度压到 84。
+NORMAL_MIN_SIZE = (520, 260)
+COMPACT_MIN_SIZE = (520, 84)
 # 一键修复的扫描并发：只查详情页（一个请求），4 路够了，也不至于把站点打疼。
 REPAIR_SCAN_WORKERS = 4
 # 并发上限按《部署说明》第十一节：图上 8、章节 4，走代理时由用户再减半。
@@ -111,6 +116,8 @@ RANGE_ID_RE = re.compile(r"(\d{1,12})\s*[-~－–—]\s*(\d{1,12})")
 ALBUM_DIR_RE = re.compile(r"^(?:JM)?([0-9]{4,})$", re.I)
 ALBUM_ID_MARK_RE = re.compile(r"\[JM(\d{4,})\]", re.I)
 AUTH_CACHE_PATH = STATE_DIR / "auth.json"
+# 保护 auth.json 的「读-改-写」，见 _update_auth_cache()
+_AUTH_CACHE_LOCK = threading.Lock()
 COVER_SETTINGS_PATH = STATE_DIR / "cover.json"
 IMPORT_SETTINGS_PATH = STATE_DIR / "import.json"
 NAMING_SETTINGS_PATH = STATE_DIR / "naming.json"
@@ -180,12 +187,30 @@ def _read_auth_cache():
     return data if isinstance(data, dict) else {}
 
 
+def _write_text_atomic(path, text, encoding="utf-8"):
+    """同目录唯一临时文件 + 原子替换：写失败不会留下半截配置。
+
+    临时名带 pid，避免与其它进程（例如 vpn.cmd / 命令行工具）撞名。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
+    try:
+        tmp.write_text(text, encoding=encoding)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+    return path
+
+
 def _write_auth_cache(data):
     payload = dict(data or {})
-    AUTH_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = AUTH_CACHE_PATH.with_name(AUTH_CACHE_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, AUTH_CACHE_PATH)
+    _write_text_atomic(
+        AUTH_CACHE_PATH, json.dumps(payload, ensure_ascii=False, indent=2))
     try:
         os.chmod(AUTH_CACHE_PATH, 0o600)
     except OSError:
@@ -193,10 +218,13 @@ def _write_auth_cache(data):
 
 
 def _update_auth_cache(**fields):
-    data = _read_auth_cache()
-    data.update(fields)
-    _write_auth_cache(data)
-    return data
+    # 登录写 cookies 与「自动登录」开关可能并发改同一份 auth.json，
+    # 读改写必须串行，否则后写的一方会用旧快照覆盖刚写好的字段。
+    with _AUTH_CACHE_LOCK:
+        data = _read_auth_cache()
+        data.update(fields)
+        _write_auth_cache(data)
+        return data
 
 
 def _read_cover_settings():
@@ -573,7 +601,8 @@ class EventBus:
 
     @property
     def seq(self):
-        return self._seq
+        with self._lock:
+            return self._seq
 
     def push(self, kind, **data):
         with self._lock:
@@ -582,6 +611,15 @@ class EventBus:
             event.update(jsonable(data))
             self._events.append(event)
             return self._seq
+
+    def snapshot(self, since=0):
+        """在同一临界区里取「事件列表 + 游标」，避免前端重复收到同一条事件。
+
+        分成 seq 和 since() 两次调用时，恰好在中间 push 的事件会既不在本轮
+        响应的 events 里、又小于等于前端记下的 seq，于是下一轮又被返回一次。
+        """
+        with self._lock:
+            return self._seq, [e for e in self._events if e["seq"] > since]
 
     def since(self, seq):
         with self._lock:
@@ -745,6 +783,8 @@ class HudApp:
         self.window = None
         self._normal_size = (940, 660)
         self._compact = False
+        self._min_size_applied = False
+        self._min_scale = None
         self.import_task = None
         self._import_lock = threading.Lock()
         self._import_scan_lock = threading.Lock()
@@ -752,6 +792,8 @@ class HudApp:
         self._import_meta_cached = None
         self._import_meta_mtime = 0
         self._account_lock = threading.RLock()
+        # 保护 option.yml 的「读-改-写」和跨文件设置提交，见 save_settings()
+        self._settings_lock = threading.RLock()
         self._login_state = "idle"
         self._login_error = ""
         _auth_cache = _read_auth_cache()
@@ -3421,16 +3463,20 @@ class HudApp:
 
         def worker():
             time.sleep(2.0)  # 等 HUD 的页面和日志先就绪
+            resumed = False
             try:
                 cfg = vpn.settings
                 LOG.info("检测到上次退出时 VPN 正在运行，自动恢复")
                 vpn.start(tun=bool(cfg.get("tun")), system_proxy=bool(cfg.get("system_proxy")))
+                resumed = True
                 self.events.push("vpn", action="resumed", ok=True, status=vpn.status())
                 LOG.info("VPN 已自动恢复")
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("自动恢复 VPN 失败：%s", exc)
                 self.events.push("vpn", action="crashed", ok=False, error=str(exc))
-            finally:
+            if resumed:
+                # 只有真正恢复成功才清标记：自动恢复失败（端口/权限/内核等暂时性故障）
+                # 要留着标记，下次启动还能再试，否则用户会一直停在直连上。
                 try:
                     vpn.clear_resume()
                 except Exception:  # noqa: BLE001
@@ -3712,6 +3758,15 @@ class HudApp:
 
     def save_settings(self, impl=None, image=None, photo=None, import_max=None,
                       append_id=None, library_cover=None):
+        # 两个设置保存请求可能同时到达（多线程 HTTP 服务器）：读改写 option.yml
+        # 必须串行，否则一方刚写好的键会被另一方的旧快照覆盖。
+        with self._settings_lock:
+            return self._save_settings(impl=impl, image=image, photo=photo,
+                                       import_max=import_max, append_id=append_id,
+                                       library_cover=library_cover)
+
+    def _save_settings(self, impl=None, image=None, photo=None, import_max=None,
+                       append_id=None, library_cover=None):
         # 并发只允许在准则范围内调整：图 ≤8、章节 ≤4（走代理时用户自行再减半）。
         if image is not None:
             try:
@@ -3767,7 +3822,7 @@ class HudApp:
                         value = int(value)
                         lines[i] = re.sub(r"^(\s*%s:\s*).*?(\s*)$" % key,
                                           r"\g<1>%d\g<2>" % value, line)
-        OPTION_PATH.write_text("".join(lines), encoding="utf-8")
+        _write_text_atomic(OPTION_PATH, "".join(lines))
         if saved_import_max is not None:
             _write_import_settings(saved_import_max)
             LOG.info("导入本子上限: %s", saved_import_max or "不限制")
@@ -3947,16 +4002,20 @@ class HudApp:
 
     def logout(self):
         with self._account_lock:
-            option = self.option()
-            option.auth.cookies = None
-            option.auth.user_id = None
-            # 退出登录必须落盘，否则下次启动又会从 option.yml 读回旧 cookies。
+            # 退出登录必须先把磁盘上的 cookies 清掉：写失败就必须报错，
+            # 否则界面显示已退出、重启后又从 option.yml 读回旧登录态。
             try:
                 lines = OPTION_PATH.read_text(encoding="utf-8").splitlines(keepends=True)
                 _set_auth_line(lines, "cookies", None)
-                OPTION_PATH.write_text("".join(lines), encoding="utf-8")
-            except OSError:
+                _write_text_atomic(OPTION_PATH, "".join(lines))
+            except OSError as exc:
                 LOG.warning("退出登录时写入 option.yml 失败", exc_info=True)
+                raise ValueError(
+                    "退出登录失败：无法写入配置文件（%s），请检查 option.yml 是否只读或磁盘是否已满"
+                    % type(exc).__name__)
+            option = self.option()
+            option.auth.cookies = None
+            option.auth.user_id = None
             self._login_state = "idle"
             self._login_error = ""
             self._login_at = 0
@@ -3984,7 +4043,7 @@ class HudApp:
             _set_auth_line(lines, "username", None)
             _set_auth_line(lines, "password", None)
             _set_auth_line(lines, "cookies", None)
-            OPTION_PATH.write_text("".join(lines), encoding="utf-8")
+            _write_text_atomic(OPTION_PATH, "".join(lines))
             _write_auth_cache({"auto_login": bool(self._account_auto)})
             self._login_state = "unconfigured"
             self._login_error = ""
@@ -4002,8 +4061,10 @@ class HudApp:
             return self.account_status()
 
     def set_auto_login(self, enabled):
-        self._account_auto = bool(enabled)
-        _update_auth_cache(auto_login=self._account_auto)
+        # 与 login() 里写 cookies 的读改写串行，避免互相覆盖 auth.json
+        with self._account_lock:
+            self._account_auto = bool(enabled)
+            _update_auth_cache(auto_login=self._account_auto)
         LOG.info("自动登录开关: %s", self._account_auto)
         self._push_account()
         return self.account_status()
@@ -4154,11 +4215,47 @@ class HudApp:
 
     # ---------- 窗口控制（经 HTTP 调用，避免 pywebview js_api 的原生对象递归）
 
+    def _set_window_min_size(self, win, size):
+        """动态调整窗口最小尺寸（Windows 下直接改 winforms 的 MinimumSize）。
+
+        pywebview 只在 create_window 时把 min_size 交给后端，运行期改
+        win.min_size 不会生效；切精简/普通模式必须自己改后端尺寸，失败时
+        （非 Windows 后端或 pywebview 改动）只记日志并退回建窗时的最小尺寸。
+        """
+        try:
+            win.min_size = tuple(size)
+        except Exception:  # noqa: BLE001
+            pass
+        gui = getattr(win, "gui", None)
+        current = getattr(gui, "MinimumSize", None)
+        if current is None or not getattr(current, "Width", 0) or not getattr(current, "Height", 0):
+            return False
+        scale = self._min_scale
+        if not scale:
+            scale = current.Height / max(1, int(COMPACT_MIN_SIZE[1]))
+            self._min_scale = scale
+        try:
+            gui.MinimumSize = type(current)(int(round(size[0] * scale)),
+                                            int(round(size[1] * scale)))
+        except Exception:  # noqa: BLE001
+            LOG.debug("调整窗口最小尺寸失败（此后端不支持运行时修改）", exc_info=True)
+            return False
+        return True
+
+    def _ensure_window_min_size(self, win):
+        """首次交互时把普通模式的最小高度提上来（建窗时用的是精简尺寸）。"""
+        if self._min_size_applied:
+            return True
+        self._min_size_applied = True
+        return self._set_window_min_size(
+            win, COMPACT_MIN_SIZE if self._compact else NORMAL_MIN_SIZE)
+
     def window_action(self, action, value=None):
         win = self.window
         if win is None:
             return {"ok": False, "error": "窗口未就绪"}
         try:
+            self._ensure_window_min_size(win)
             if action == "minimize":
                 win.minimize()
             elif action == "close":
@@ -4171,11 +4268,17 @@ class HudApp:
                 if compact != self._compact:
                     if compact:
                         self._normal_size = (win.width, win.height)
-                        win.resize(520, 84)
+                        self._set_window_min_size(win, COMPACT_MIN_SIZE)
+                        win.resize(*COMPACT_MIN_SIZE)
                     else:
-                        win.resize(*self._normal_size)
+                        target = self._normal_size or NORMAL_MIN_SIZE
+                        target = (max(NORMAL_MIN_SIZE[0], int(target[0])),
+                                  max(NORMAL_MIN_SIZE[1], int(target[1])))
+                        win.resize(*target)
+                        self._set_window_min_size(win, NORMAL_MIN_SIZE)
                     self._compact = compact
-                return {"ok": True, "compact": compact}
+                return {"ok": True, "compact": compact,
+                        "min_size": list(COMPACT_MIN_SIZE if compact else NORMAL_MIN_SIZE)}
             elif action == "state":
                 return {"ok": True, "on_top": bool(win.on_top), "compact": self._compact}
             else:

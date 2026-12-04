@@ -106,7 +106,9 @@ def main():
         url=server.url,
         width=940,
         height=660,
-        min_size=(520, 84),
+        # 建窗时用精简尺寸（520x84），页面加载后由 core.window_action 把普通模式的
+        # 最小高度提到 NORMAL_MIN_SIZE，切精简时再压回 84，避免 .main 被挤成 0。
+        min_size=core.COMPACT_MIN_SIZE,
         frameless=True,
         easy_drag=True,
         on_top=True,

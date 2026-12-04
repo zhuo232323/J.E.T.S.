@@ -2743,15 +2743,21 @@ class VpnManager:
             with self._op_lock:
                 info = self._run_info()
                 owned = bool(info and info.get("owner") == self.owner)
-                running = bool(owned or self._proc is not None or info)
+                own_proc = self._proc is not None and self._proc.poll() is None
                 if self._settings.get("stop_on_exit"):
                     try:
-                        if running:
+                        if owned or own_proc:
                             # 记下「退出 HUD 时 VPN 原本是在跑的」，下次启动自动恢复，
                             # 免得一进界面系统代理是直的、下载绕开 VPN。
                             self._settings["resume_pending"] = True
                             self._closing = True
                             self.stop()
+                        elif info:
+                            # 运行记录属于别的进程（例如 vpn.cmd / CLI 独立启动的内核）：
+                            # 退出 HUD 不能杀别人的内核，也不能删它的运行记录，
+                            # 否则关个 HUD 就把外部启动的 VPN 掐了。
+                            self.log.info("VPN 运行记录属于其它进程（owner=%s），退出 HUD 不停止它",
+                                          info.get("owner") or "?")
                     finally:
                         # stop() 可能因为内核已异常退出而提前返回；退出 HUD 时仍要把
                         # 本模块写过的系统代理恢复，避免用户断网。
