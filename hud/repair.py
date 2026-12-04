@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+from jmcomic.common import fix_windir_name
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 
@@ -76,13 +79,35 @@ def existing_variant(path):
     return None
 
 
+def _image_filepath(option, image):
+    """纯计算图片路径，不触发 jmcomic 的隐式建目录副作用。
+
+    `JmOption.decide_image_filepath()` 内部走 `decide_image_save_dir(photo)`，
+    默认 `ensure_exists=True`，会在纯计算阶段把标准目录建出来。修复时目录
+    以库里真实目录为准，这些标准目录最终没有图片，只会留下同名空壳，所以
+    这里显式传 `ensure_exists=False`，自己拼文件名。
+    """
+    save_dir_of = getattr(option, "decide_image_save_dir", None)
+    if save_dir_of is None:
+        return Path(option.decide_image_filepath(image))
+    try:
+        save_dir = save_dir_of(image.from_photo, ensure_exists=False)
+    except TypeError:
+        # 旧签名没有 ensure_exists 参数，退回原入口，路径结果仍然正确。
+        return Path(option.decide_image_filepath(image))
+    suffix = option.decide_image_suffix(image)
+    filename = fix_windir_name(option.decide_image_filename(image)) + suffix
+    return Path(os.path.join(save_dir, filename))
+
+
 def image_target(option, image, album, album_dir):
     """把 jmcomic 算出的路径「重定基」到库里真实的目录上。
 
     例：option 规则算出 `downloads/标题 [JM1]/第01话/00003.jpg`，
     实际目录是 `downloads/[JM1]`，则返回 `downloads/[JM1]/第01话/00003.jpg`。
+    路径计算本身不会创建标准目录；只有真正下载缺页时才创建目标父目录。
     """
-    full = Path(option.decide_image_filepath(image))
+    full = _image_filepath(option, image)
     try:
         computed_root = Path(option.dir_rule.decide_album_root_dir(album))
         rel = full.parent.relative_to(computed_root)

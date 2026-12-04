@@ -6,6 +6,29 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.13] - 2026-12-04
+
+### Summary
+
+修复「缺页修复」在扫描/规划阶段会凭空创建标准目录（本子同名空文件夹、多章节
+章节空文件夹）的问题，并顺带把本地库里已经存在的这类空壳与简繁重复目录安全
+移出（可回滚）。修复路径规划不再触发 jmcomic 隐式建目录，只有真正下载缺页时
+才创建目标目录。
+
+### Fixed
+
+- `hud/repair.py`：路径规划改用纯计算入口（`decide_image_save_dir(..., ensure_exists=False)`），
+  不再经由 `decide_image_filepath()` 的隐式 `mkdir` 副作用创建标准本子/章节目录；
+  只有 `download_missing` 真正写缺页时才创建目标父目录。
+- 本地库清理：把历史上被这些空壳与简繁重复目录占用的 48 个目录移出库（移动备份，
+  非删除），库恢复正常文件树（顶层 217 个目录、无空树、无重复车号）。
+
+### Tests
+
+- `tests/manual/test_repair.py`：真实 `JmOption` 下单章节/多章节路径规划均不建目录；
+  `plan` 整段扫描不创建标准下载根/本子/目标目录；纯计算路径重定基正确。
+- `tests/manual/run_all.py --js` 全绿；`check_html.py` 无重复 id。
+
 ## [2.0.12] - 2026-11-29
 
 ### Summary
