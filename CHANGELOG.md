@@ -6,6 +6,37 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.19] - 2026-12-04
+
+### Summary
+
+设置页里的「更新内核库」会把 PyPI 上的新版 `jmcomic` 覆盖到本地 `src\`。旧实现是「先把
+`src\jmcomic` 掏空，再把新包逐个文件拷过去」，只要中途出问题（磁盘满、杀软拦截、路径过长），
+本地内核库就会停在一个连 `__init__.py` 都不全的半成品上，下次启动 HUD 直接 import 失败，
+只能自己从 `.hud\backup` 里手动恢复。这次改成「整树换目录」：新包先拷到临时目录并校验，再用
+一次 `os.replace` 换名顶上，失败自动把旧版本改名退回。同时解包时只取 `jmcomic/` 下的文件，
+并在替换前核对 wheel 里的版本号与请求的版本一致，避免装错版本却报成功。
+
+### Fixed
+
+- `hud\core_update.py`：`_replace()` 重写为三步安全替换——`jmcomic.new-<pid>` 拷好并校验
+  `__init__.py`／`__version__` 存在后，先 `os.replace(src, jmcomic.old-<pid>)`，再
+  `os.replace(staging, src)`；第二步失败会自动把 `old` 退回，回滚也失败时保留旧目录并在报错里
+  写明路径，进程结束前清理临时目录（回滚失败时保留 `old` 供手动恢复）。
+- `hud\core_update.py`：`_extract()` 不再 `extractall()` 整包，改为按名字逐个
+  `archive.extract(name, into)`，只解出 `jmcomic/` 下的文件（dist-info、包内其它条目不再落盘）。
+- `hud\core_update.py`：`apply()` 现在始终校验 wheel 内版本与请求版本一致
+  （`version_key(incoming) != version_key(target)` 即报「wheel 版本 X 与请求的 Y 不一致」），
+  不再只在用户手动指定版本时检查。
+
+### Tests
+
+- 新增 `tests\manual\test_core_update_safe.py`：正常换目录、新包缺 `__init__.py` 拒绝覆盖、
+  用旧实现对照复现「拷贝中途失败留下半成品」、`os.replace` 失败后旧版本退回、`_extract` 只解
+  `jmcomic/`、wheel 版本与请求版本不一致时报错且不动本地库、版本一致时正常备份升级，以及
+  源码级断言（不再出现 `extractall`、含按名解包与版本校验）。
+- 全量回归：75 个用例全通过（56 Python + 19 Node），`check_html.py` 236 个 id 无重复。
+
 ## [2.0.18] - 2026-12-04
 
 ### Summary

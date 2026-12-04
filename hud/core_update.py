@@ -148,7 +148,11 @@ def _extract(wheel: Path, into: Path) -> Path:
         names = [n for n in archive.namelist() if n.startswith("jmcomic/") and not n.endswith("/")]
         if not names:
             raise ValueError("wheel 里没有 jmcomic/ 包")
-        archive.extractall(into)
+        # 只解包 jmcomic/ 里的文件：wheel 里还有 dist-info 之类的条目，
+        # 之前用 extractall() 会把它们一起写到临时目录里，白占空间也没人用。
+        into.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            archive.extract(name, into)
     package = into / "jmcomic"
     if not (package / "__init__.py").is_file():
         raise ValueError("解包后找不到 jmcomic/__init__.py")
@@ -163,17 +167,47 @@ def _backup(src: Path, backup_dir: Path) -> Path:
 
 
 def _replace(src: Path, package: Path) -> None:
-    for child in src.iterdir():
-        if child.is_dir():
-            shutil.rmtree(child)
-        else:
-            child.unlink()
-    for child in package.iterdir():
-        destination = src / child.name
-        if child.is_dir():
-            shutil.copytree(child, destination)
-        else:
-            shutil.copy2(child, destination)
+    """用 package 的内容替换 src（失败时旧版本原样保留）。
+
+    Windows 没法原子地「换掉一个目录」，所以分三步：先把新树完整铺到旁边的
+    ``<name>.new-<pid>``（这一步失败时 src 一点没动），再把旧树改名为
+    ``<name>.old-<pid>``，最后把新树改名成 src；改名失败就把旧树改回来。
+    这样最坏情况也只是留下一个待清理目录，不会出现「src 被掏空成半成品、
+    HUD 下次启动直接 import 失败」。
+    """
+    parent = src.parent
+    staging = parent / ("%s.new-%d" % (src.name, os.getpid()))
+    old = parent / ("%s.old-%d" % (src.name, os.getpid()))
+    for leftover in (staging, old):
+        if leftover.exists():
+            shutil.rmtree(leftover, ignore_errors=True)
+    try:
+        shutil.copytree(package, staging)
+        init = staging / "__init__.py"
+        if not init.is_file():
+            raise ValueError("新内核库缺少 jmcomic/__init__.py，已放弃覆盖")
+        if "__version__" not in init.read_text(encoding="utf-8", errors="replace"):
+            raise ValueError("新内核库的 __init__.py 里没有 __version__，已放弃覆盖")
+        if not src.exists():
+            os.replace(staging, src)
+            return
+        os.replace(src, old)
+        try:
+            os.replace(staging, src)
+        except Exception:
+            try:
+                os.replace(old, src)
+            except Exception:
+                raise OSError(
+                    "覆盖内核库失败，且旧版本退回失败；旧文件仍在 %s，"
+                    "可手动改名为 %s（或从备份目录恢复）" % (old, src))
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        if old.exists() and src.exists():
+            shutil.rmtree(old, ignore_errors=True)
 
 
 def apply(
@@ -226,8 +260,10 @@ def apply(
             report("core", 55, "下载完成（%.1f MB），正在校验…" % (len(raw) / 1048576.0))
             package = _extract(wheel, Path(tmp) / "unpacked")
             incoming = _wheel_version(package)
-            if version and version_key(incoming) != version_key(version):
-                raise ValueError("wheel 版本 %s 与请求的 %s 不一致" % (incoming, version))
+            # 不论版本是用户指定还是 PyPI 最新，都要和实际解包出来的 wheel 对一遍：
+            # 以前只在「用户指定版本」时校验，走「更新到最新」这条路时会静默装错版本。
+            if version_key(incoming) != version_key(target):
+                raise ValueError("wheel 版本 %s 与请求的 %s 不一致" % (incoming, target))
 
             report("core", 70, "正在备份当前版本 %s…" % result["before"])
             saved = _backup(src, backup_dir) if src.is_dir() else None
