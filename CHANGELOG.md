@@ -6,6 +6,40 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.17] - 2026-12-04
+
+### Summary
+
+搜索页的结果偶尔会和输入框里的关键词对不上：连着搜两次（或搜完马上点榜单、快速翻页）时，
+先发出的旧请求如果后返回，会把新结果整页盖掉——列表显示的是上一个关键词的内容，
+「已入库」标记和「下载」按钮也跟着错位；悬浮按钮「刷新」在搜索已被替换后同样会覆盖新结果。
+现在给搜索链路加了请求代次，旧响应一律丢弃。另外修掉一处「输入被吞」：任务运行期间按页推送
+的进度事件会反复把正在下载的车号写回输入框，用户手动输入新车号时会被逐个字符覆盖。
+
+### Fixed
+
+- `hud\web\app.js`：新增 `state.searchSeq` 请求代次，`doSearch()`、`doLocalSearch()`、
+  `doRanking()` 在提交时递增、响应（含失败分支）回来时校验，慢的旧响应不再覆盖新结果，
+  被取代的请求失败也不再弹错、不再改页签提示。
+- `hud\web\app.js`：`doSearch()` 在提交时就把搜索维度与排序记下来（原先在响应回来时才读
+  下拉框，用户中途改过就记错）；`gotoPage()` 改用上次搜索记录的维度/排序，并在「搜索已被
+  替换」时丢弃翻页结果。
+- `hud\web\app.js`：悬浮按钮「刷新」（`refreshSearchResults()`）同样校验代次与
+  `state.lastSearch` 身份，搜索被替换后不再覆盖数据、不再提示「已刷新」。
+- `hud\web\app.js`：`updateTask()` 只在「输入框为空」或「内容仍是上次同步进去的值」时才把
+  正在下载的车号写回 `#downloadIds`（进度事件按页推送，原先会抹掉用户正在输入的车号）；
+  提交下载后清空输入框并重置 `state.taskIdsSynced`。
+
+### Tests
+
+- 新增 `tests\manual\test_search_race.js`：用可手动兑现的 Promise 制造乱序返回，覆盖新旧
+  搜索交错、旧请求失败、维度/排序记录、翻页被取代、刷新被取代与静态接线；该测试也能对着
+  旧版 `app.js` 跑出失败（`node tests\manual\test_search_race.js <app.js 路径>`）。
+- 新增 `tests\manual\test_task_input_ui.js`：任务进度事件不覆盖用户输入、空输入框同步、
+  修复任务不回写、提交下载后重置同步权；同样支持传旧版路径复现。
+- `tests\manual\run_all.py --js`：73 个用例全通过（55 Python + 18 Node），失败 0；
+  `check_html.py` 236 个 id 无重复。
+
 ## [2.0.16] - 2026-12-04
 
 ### Summary

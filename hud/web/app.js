@@ -15,6 +15,8 @@ const state = {
   /* 界面文件更新了但窗口正被切到后台时，等它回到前台再重载（见 noteWebBuild）。 */
   webBuildPending: false,
   lastSearch: null,
+  /* 搜索/榜单/本地检索/翻页的请求代次：慢的旧请求回来时不能再覆盖新结果。 */
+  searchSeq: 0,
   detailId: null,
   detailData: null,
   library: [],
@@ -28,6 +30,8 @@ const state = {
   libFilter: { q: '', tags: [], sort: 'time', order: 'desc', tagsOpen: false },
   tagBook: { catalog: [], categories: [], popular: [], extra: [], categoryOf: {} },
   tagNames: {},
+  /* updateTask 回写下载输入框时记下自己写过的内容，避免抹掉用户正在输入的车号。 */
+  taskIdsSynced: '',
   tagKeys: {},
   enrichProgress: null,
   autoEnriched: false,
@@ -447,6 +451,8 @@ async function refreshSearchResults() {
   const search = state.lastSearch;
   if (!search) return;
   if (search.mode === 'local') { await doLocalSearch(); return; }
+  /* 刷新不换代次，但结果回来时要确认这一次搜索还「在场」。 */
+  const seq = state.searchSeq;
   setSearchMeta(search.ranking ? '刷新榜单…' : '刷新当前页…');
   try {
     const result = search.ranking
@@ -462,11 +468,13 @@ async function refreshSearchResults() {
           page: search.page || 1,
           force: true,
         });
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
     search.data = result.data;
     search.key = (result.data && result.data.memory_key) || search.key || '';
     renderOnline();
     toast('已刷新搜索结果');
   } catch (e) {
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
     toast('刷新失败：' + e.message, 'err');
   }
 }
@@ -477,8 +485,12 @@ async function doSearch(force = false) {
     setSearchMeta('先输入关键词，或者点上面的榜单。');
     return;
   }
+  /* 提交时就把维度/排序定下来：响应回来时下拉框可能已经被改过。 */
+  const type = $('#searchType').value;
+  const order = $('#order').value;
   const page = force && state.lastSearch && state.lastSearch.mode === 'online'
     ? state.lastSearch.page : 1;
+  const seq = ++state.searchSeq;
   state.picked.clear();
   state.translated.clear();
   switchTab('search');
@@ -490,23 +502,25 @@ async function doSearch(force = false) {
   try {
     const result = await api('/api/search', {
       query,
-      type: $('#searchType').value,
-      order: $('#order').value,
+      type,
+      order,
       page,
       force: !!force,
     });
+    if (seq !== state.searchSeq) return;
     state.lastSearch = {
       mode: 'online',
       query,
       page,
-      type: $('#searchType').value,
-      order: $('#order').value,
+      type,
+      order,
       key: (result.data && result.data.memory_key) || '',
       data: result.data,
     };
     renderOnline();
     if (force) toast('已强制联网刷新');
   } catch (e) {
+    if (seq !== state.searchSeq) return;
     setSearchMeta('搜索失败：' + e.message);
     toast('搜索失败：' + e.message, 'err');
   }
@@ -514,6 +528,7 @@ async function doSearch(force = false) {
 
 async function doLocalSearch() {
   const query = $('#q').value.trim();
+  const seq = ++state.searchSeq;
   state.picked.clear();
   switchTab('search');
   const panel = searchPanel();
@@ -522,14 +537,17 @@ async function doLocalSearch() {
   $('#searchResults').innerHTML = '';
   try {
     const result = await api('/api/local', { query });
+    if (seq !== state.searchSeq) return;
     state.lastSearch = { mode: 'local', query, data: result.data };
     renderLocal();
   } catch (e) {
+    if (seq !== state.searchSeq) return;
     toast('本地检索失败：' + e.message, 'err');
   }
 }
 
 async function doRanking(kind) {
+  const seq = ++state.searchSeq;
   switchTab('search');
   state.picked.clear();
   const panel = searchPanel();
@@ -545,9 +563,11 @@ async function doRanking(kind) {
     : { time: kind, order: 'mv', page: 1 };
   try {
     const result = await api('/api/ranking', payload);
+    if (seq !== state.searchSeq) return;
     state.lastSearch = { mode: 'online', query: '排行榜', page: 1, data: result.data, ranking: kind };
     renderOnline();
   } catch (e) {
+    if (seq !== state.searchSeq) return;
     toast('榜单加载失败：' + e.message, 'err');
   }
 }
@@ -558,6 +578,8 @@ async function gotoPage(page) {
   const pages = search.data.page_count || 1;
   if (page > pages) return;
   setSearchMeta('翻页中…');
+  /* 翻页属于当前这一次搜索，不换代次；但结果要按「发起时的搜索」校验。 */
+  const seq = state.searchSeq;
   try {
     const result = search.ranking
       ? await api('/api/ranking', {
@@ -567,10 +589,11 @@ async function gotoPage(page) {
         })
       : await api('/api/search', {
           query: search.query,
-          type: $('#searchType').value,
-          order: $('#order').value,
+          type: search.type || $('#searchType').value,
+          order: search.order || $('#order').value,
           page,
         });
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
     search.page = page;
     search.data = result.data;
     search.key = (result.data && result.data.memory_key) || search.key || '';
@@ -578,6 +601,7 @@ async function gotoPage(page) {
     const panel = searchPanel();
     if (panel) panel.scrollTop = 0;
   } catch (e) {
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
     toast('翻页失败：' + e.message, 'err');
   }
 }
@@ -985,6 +1009,7 @@ async function startDownload() {
   try {
     const result = await api('/api/download', { ids });
     $('#downloadIds').value = '';
+    state.taskIdsSynced = '';
     if (result.queue) updateQueue(result.queue);
     const count = result.count || 1;
     if (count > 1) {
@@ -1191,7 +1216,17 @@ function updateTask(task) {
     return;
   }
   state.task = task;
-  if (task.kind !== 'repair') $('#downloadIds').value = (task.ids || []).join(' ');
+  if (task.kind !== 'repair') {
+    /* 只把「正在下载的车号」回写到输入框，但不能盖掉用户正在输入的内容：
+       进度事件是按页推送的，任务跑起来后每个事件都回写会把新输入逐个字符抹掉。
+       规则：输入框为空、或内容还是我们上次同步进去的，才回写。 */
+    const input = $('#downloadIds');
+    const idsText = (task.ids || []).join(' ');
+    if (input && (!input.value.trim() || input.value === state.taskIdsSynced)) {
+      input.value = idsText;
+    }
+    state.taskIdsSynced = idsText;
+  }
   const label = task.kind === 'repair'
     ? '修复 ' + (task.ids || []).length + ' 本'
     : (task.ids || []).join(' ');
