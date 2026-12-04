@@ -119,18 +119,50 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def _replace_with_retry(tmp: Path, path: Path, attempts: int = 3) -> None:
+    """os.replace 偶尔会被杀软/索引器短暂占用，重试几次再放弃。"""
+    for index in range(max(1, attempts)):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if index >= attempts - 1:
+                raise
+            time.sleep(0.2 * (index + 1))
+
+
+def _atomic_write(path: Path, data: bytes, tmp_dir: Optional[Path] = None) -> None:
+    """先写同卷临时文件再 os.replace 覆盖；失败/中断都不留临时文件。
+
+    tmp_dir 默认与被写文件同目录。**写启动文件夹时必须传一个子目录**：
+    启动文件夹顶层的任何文件都会被 Windows 在开机时执行或打开，遗留的
+    ``JMComicHUD.cmd.tmp`` 没有关联程序，会弹出「你要如何打开这个文件？」。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    holder = Path(tmp_dir) if tmp_dir is not None else path.parent
+    holder.mkdir(parents=True, exist_ok=True)
+    tmp = holder / (path.name + ".tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_with_retry(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        if holder != path.parent:
+            try:
+                holder.rmdir()  # 只有空目录才删得掉，正好顺手收掉临时目录
+            except OSError:
+                pass
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write(path, text.encode("utf-8"))
+def _atomic_write_text(path: Path, text: str, tmp_dir: Optional[Path] = None) -> None:
+    _atomic_write(path, text.encode("utf-8"), tmp_dir=tmp_dir)
 
 
 def _redact(text: str) -> str:
@@ -2330,10 +2362,15 @@ class VpnManager:
             self._set_busy(None)
 
     # -- 开机自启 -----------------------------------------------------------
+    AUTOSTART_NAME = "JMComicHUD.cmd"
+    # 启动项中间文件放这个子目录：Windows 开机只处理启动文件夹的顶层项，
+    # 子目录里的遗留文件不会再被打开。
+    AUTOSTART_TMP_DIR = ".jmhud-tmp"
+
     def autostart_path(self) -> Path:
         base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return (Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-                / "Startup" / "JMComicHUD.cmd")
+                / "Startup" / self.AUTOSTART_NAME)
 
     def autostart_enabled(self) -> bool:
         try:
@@ -2341,8 +2378,40 @@ class VpnManager:
         except OSError:
             return False
 
+    def _autostart_leftover_paths(self) -> List[Path]:
+        path = self.autostart_path()
+        return [path.with_name(path.name + ".tmp"), path.parent / self.AUTOSTART_TMP_DIR]
+
+    def cleanup_autostart_leftovers(self) -> List[str]:
+        """清掉启动文件夹里的自启临时残留，返回被清掉的路径。
+
+        旧版原子写直接在启动文件夹顶层写 ``JMComicHUD.cmd.tmp``：写入后
+        ``os.replace`` 被占用（杀软/索引器）或进程被结束时就会留下这个文件，
+        之后每次开机 Windows 都会试图打开它，弹出「你要如何打开这个文件？」。
+        """
+        removed: List[str] = []
+        for target in self._autostart_leftover_paths():
+            try:
+                if not target.exists():
+                    continue
+                if target.is_dir():
+                    for child in target.iterdir():
+                        if child.is_file():
+                            child.unlink()
+                    target.rmdir()
+                else:
+                    target.unlink()
+                removed.append(str(target))
+            except OSError as exc:
+                self.log.warning("清理自启临时文件失败 %s：%s", target, _short_exc(exc))
+        if removed:
+            self.log.warning("已清理开机自启临时残留（否则每次开机会弹「如何打开」）：%s",
+                             "；".join(removed))
+        return removed
+
     def set_autostart(self, enabled: bool) -> Dict[str, Any]:
         path = self.autostart_path()
+        self.cleanup_autostart_leftovers()
         if enabled:
             launcher = self.root / "hud" / "start-hud.cmd"
             if not launcher.is_file():
@@ -2351,8 +2420,12 @@ class VpnManager:
                 raise VpnError("找不到 HUD 启动脚本（hud\\start-hud.cmd），无法设置开机自启")
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_write_text(path, '@echo off\r\nstart "" "%s"\r\n' % launcher)
+                _atomic_write_text(
+                    path, '@echo off\r\nstart "" "%s"\r\n' % launcher,
+                    tmp_dir=path.parent / self.AUTOSTART_TMP_DIR,
+                )
             except OSError as exc:
+                self.cleanup_autostart_leftovers()
                 raise VpnError("写入启动项失败：%s" % _short_exc(exc)) from exc
             self.log.info("已设置开机自启：%s", path)
         else:
@@ -2363,6 +2436,7 @@ class VpnManager:
             except OSError as exc:
                 raise VpnError("删除启动项失败：%s" % _short_exc(exc)) from exc
             self.log.info("已取消开机自启")
+            self.cleanup_autostart_leftovers()
         self._settings["autostart"] = bool(enabled)
         self._save_settings()
         self._emit("vpn", action="autostart", ok=True, autostart=bool(enabled),

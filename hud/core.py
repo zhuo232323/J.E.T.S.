@@ -767,6 +767,9 @@ class HudApp:
         self.vpn = None
         try:
             self.vpn = VpnManager(ROOT, events=self.events.push)
+            # 旧版本可能在启动文件夹遗留 JMComicHUD.cmd.tmp，每次开机都会弹
+            # 「你要如何打开这个文件？」；启动时顺手清掉，用户不用自己去翻。
+            self.vpn.cleanup_autostart_leftovers()
         except Exception:  # noqa: BLE001
             LOG.exception("初始化 VPN 模块失败（HUD 其他功能不受影响）")
         self.schedule = None

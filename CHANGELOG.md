@@ -6,6 +6,36 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.14] - 2026-12-04
+
+### Summary
+
+修复「开机自启」写入失败时把临时文件 `JMComicHUD.cmd.tmp` 留在 Windows 启动文件夹的问题。
+启动文件夹顶层的文件会在每次开机时被系统执行或打开，而 `.tmp` 没有关联程序，于是每次
+开机都弹出「你要如何打开这个文件？」。现在启动项改用子目录里的中间文件原子写入，任何
+失败/中断都不会留下残留，HUD 启动与开关自启时也会顺手清掉旧版遗留文件。
+
+### Fixed
+
+- `hud/vpn.py`：`_atomic_write()` 新增 `tmp_dir` 参数，写入失败或中断时在 `finally` 里
+  删除中间文件并收掉临时目录；`os.replace` 被杀软/索引器短暂占用时重试 3 次。
+- `hud/vpn.py`：开机自启项改经 `Startup\.jmhud-tmp\` 子目录原子写入（启动文件夹只处理
+  顶层项，子目录里的残留不会被开机执行）。
+- `hud/vpn.py`：新增 `cleanup_autostart_leftovers()`，开关自启时都会先清理并把清理结果
+  写进日志；旧版正是「启用时写入失败 + 不清理」才留下 `.cmd.tmp`。
+- `hud/core.py`：HUD 启动时调用一次 `cleanup_autostart_leftovers()`，老用户不点自启开关
+  也能自动恢复。
+
+### Tests
+
+- `tests/manual/test_vpn_ops.py`：新增 5 个用例——启用时清掉旧 `.cmd.tmp` 且启动文件夹
+  只剩 `JMComicHUD.cmd`、取消自启清掉顶层与子目录残留、模拟 `os.replace` 失败后启动
+  文件夹不留任何文件且报「写入启动项失败」、清理接口返回被删路径且可重复调用、HUD 启动
+  接线断言。
+- 真实环境自检：在真实 `Startup\` 里造旧 `.cmd.tmp` → 清理函数删掉它；新的原子写不在
+  该目录留 `.jmhud-tmp`；检查后启动文件夹只剩 `desktop.ini`。
+- `tests/manual/run_all.py --js` 全绿；`check_html.py` 无重复 id。
+
 ## [2.0.13] - 2026-12-04
 
 ### Summary
