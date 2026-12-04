@@ -21,7 +21,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from jmcomic import JmModuleConfig
-from jmcomic.common import ProxyBuilder
 
 LOG = logging.getLogger("jmhud.network")
 
@@ -391,21 +390,30 @@ class NetworkOptimizer:
             meta = dict(self.option_provider().client.postman.meta_data or {})
         except Exception:  # noqa: BLE001
             meta = {}
-        # option.yml 的 proxies 是字符串（例如 system），直接传给 curl_cffi
-        # 会触发 "'str' object has no attribute 'get'"；这里按 jmcomic 的规则
-        # 转成 {"http": ..., "https": ...}。
-        proxies = meta.get("proxies")
-        if proxies is not None and not isinstance(proxies, dict):
-            try:
-                from jmcomic.common import ProxyBuilder
-                meta["proxies"] = ProxyBuilder.build_by_str(str(proxies))
-            except Exception:  # noqa: BLE001
-                meta.pop("proxies", None)
+        # option.yml 的 proxies 可能是字符串（system / http://127.0.0.1:7890），
+        # 统一走 hud.net.resolve_proxies 转成 dict，与主请求、签到探测同一套语义。
+        from . import net as hud_net
+
+        resolved = hud_net.resolve_proxies(meta)
+        if resolved is None:
+            meta.pop("proxies", None)
+        else:
+            meta["proxies"] = resolved
         self._meta_cache = meta
         return dict(meta)
 
+    def invalidate_meta(self):
+        """代理配置变化后调用：让下一次 _meta() 重新读取 option 的 postman。
+
+        否则测速会一直用第一次读到的代理出口（旧 VPN 端口 / 旧系统代理），
+        切换 VPN 后测出来的线路全错。
+        """
+        with self._lock:
+            self._meta_cache = None
+
     def _get(self, url, *, timeout, headers=None):
         from curl_cffi import requests
+        from . import net as hud_net
 
         meta = self._meta()
         kwargs = {"timeout": float(timeout), "impersonate": "chrome"}
@@ -417,7 +425,10 @@ class NetworkOptimizer:
             kwargs["verify"] = verify
         if headers:
             kwargs["headers"] = headers
-        return requests.get(url, **kwargs)
+        # 显式直连时禁用环境变量代理（curl_cffi 的 requests.get 不接受
+        # trust_env 参数，只有 Session 构造时能传）。
+        session = requests.Session(trust_env=hud_net.trust_env())
+        return session.get(url, **kwargs)
 
     def _fetch_forks(self):
         errors = []

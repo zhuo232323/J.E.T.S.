@@ -245,6 +245,18 @@
           <div><span>option.yml</span><b id="proxyConfigured">—</b></div>
           <div><span>系统代理</span><b id="proxySystem">—</b></div>
         </div>
+        <div class="net-mode" id="netModeSwitch">
+          <button class="net-mode-btn" id="netModeDirect" data-mode="direct" title="JMComic 的请求不经过任何代理（含环境变量里的代理）">
+            <b>直连</b><span>不走任何代理</span>
+          </button>
+          <button class="net-mode-btn" id="netModeSystem" data-mode="system" title="跟随 Windows 系统代理设置">
+            <b>系统代理</b><span>跟随系统设置</span>
+          </button>
+          <button class="net-mode-btn" id="netModeVpn" data-mode="vpn" title="先启动 mihomo 内核，再把 JMComic 指向本地端口">
+            <b>VPN 接管</b><span>走内核端口</span>
+          </button>
+        </div>
+        <div class="hint" id="netModeHint">切换后立即写入 option.yml 并重建连接，不需要重启 HUD。</div>
         <div class="row-actions">
           <button class="btn primary" id="btnProxyScan">扫描本机代理</button>
           <button class="btn ghost" id="btnProxyTest">实测网络</button>
@@ -255,7 +267,7 @@
           <input id="proxyInput" type="text" placeholder="手动地址：127.0.0.1:7890 / clash / socks5h://127.0.0.1:1080" autocomplete="off" spellcheck="false">
           <button class="btn primary" id="btnProxyApply">应用</button>
         </div>
-        <div class="hint">扫描会检查系统代理、环境变量和常见端口，并逐个实测；确认可用才写入配置。</div>
+        <div class="hint">扫描会检查系统代理、环境变量和常见端口，并逐个实测；确认可用才写入配置。下面一行是手动代理（高级）。</div>
       </div>
       <div class="list" id="proxyResults"></div>
 

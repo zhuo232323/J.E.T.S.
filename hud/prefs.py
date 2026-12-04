@@ -14,7 +14,19 @@ from pathlib import Path
 LOG = logging.getLogger("jmhud.prefs")
 
 # 允许写入的键（未知键直接忽略，避免前端随手塞垃圾）
-ALLOWED = ("log_level", "library_cover")
+# network_mode: 三档网络开关的记忆（direct=显式直连 / system=系统代理 / vpn=VPN 接管 / ""=自定义代理）
+# network_fallback: 停掉 VPN 后 option.yml 回落到的模式（此时 VPN 已不可用，写回"system"最稳）
+ALLOWED = ("log_level", "library_cover", "network_mode", "network_fallback")
+
+NETWORK_MODES = ("direct", "system", "vpn", "")
+
+
+def clean_network_mode(value):
+    """规整网络模式；非法值返回 None（表示不改）。空串是合法的「自定义代理」态。"""
+    if value is None:
+        return None
+    mode = str(value).strip().lower()
+    return mode if mode in NETWORK_MODES else None
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 

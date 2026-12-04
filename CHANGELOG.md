@@ -6,6 +6,56 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.1.0] - 2026-12-04
+
+### Summary
+
+网络连接再做一层控制：设置页「网络」里新增**三档网络开关**（直连 / 系统代理 / VPN 接管），
+一点就切，切完立刻写进 `option.yml` 并重建连接，不用重启 HUD；「直连」档这次是**真直连**——
+既清掉 `option.yml` 里的代理配置，也显式关掉 curl_cffi 的环境变量代理
+（`trust_env=False`），机器上残留的 `HTTP_PROXY`/`ALL_PROXY` 不会再偷偷劫持流量。
+停掉 VPN 内核后会自动把 `option.yml` 的代理回落到切走之前那档，避免留下指向本地端口的死代理。
+
+### Added
+
+- `hud\core.py`：新增 `set_network_mode(mode)`（`direct`/`system`/`vpn` 三档）：
+  - `direct`：`option.yml` 写 `proxies: {}`，并打开显式直连开关；
+  - `system`：写 `proxies: system`，跟随系统代理；
+  - `vpn`：先确保 mihomo 内核在跑（没跑则按 `settings` 里的 `tun`/`system_proxy` 启动），
+    再写 `proxies: http://127.0.0.1:<内核端口>`；写入失败会抛出可读错误，绝不假报成功。
+  切换后立刻 `invalidate()`（重建 jmcomic 客户端）+ `network.invalidate_meta()`
+  （清测速元数据缓存），旧出口不会继续生效；新入口 `POST /api/network/mode`（`hud\server.py`）。
+- `hud\core.py`：`net_mode()` 返回值新增 `desired`（用户选的档位）、`trust_env`（当前是否
+  显式直连）、`vpn_tun`（VPN 内核是否开了 TUN）。直连档但 TUN 开着时会在详情里提示「系统层
+  流量仍会被内核接管」，不谎报直连。
+- `hud\core.py`：`_restore_network_mode()` 启动时恢复显式直连开关（prefs 记的是 `direct`，
+  或 `option.yml` 本来就没配代理时，直接按直连处理）。
+- `hud\core.py`：`vpn_stop()` 联动——停内核前记下端口，停完发现 `option.yml` 仍指向该端口
+  且模式是「VPN 接管」，就按 prefs 里记的 `network_fallback` 回落（没记就回落到系统代理），
+  并同步重建连接，不留死代理。
+- `hud\web\index.html` + `hud\web\app.js`：代理页顶部新增三档分段开关（直连 / 系统代理 /
+  VPN 接管）与状态提示；顶栏状态胶囊同步显示当前档位，TUN 或不一致时给提示；切换期间按钮
+  置灰防重复提交。原「恢复系统跟随 / 不用代理 / 手动代理」等手动入口全部保留。
+
+### Fixed
+
+- `hud\core.py`：`proxy_apply_async` 的 `run()` 里用了与外层闭包同名的局部变量 `value`
+  （`value = str(value or "").strip()`），导致「不用代理」按钮必抛 `UnboundLocalError`，
+  写不进 `option.yml`。已改名 `target`，同时切换后会记忆档位并清缓存。
+- `hud\net.py`：直连现在真正生效——新增模块级 `set_direct()`/`trust_env()` 开关，keepalive
+  会话在创建时显式传 `trust_env=False`；`close()`/`bump()` 会清掉线程本地会话，避免停用后
+  继续复用已关闭的对象。新增 `resolve_proxies()`：字符串代理统一经 `ProxyBuilder.build_by_str`
+  解析，和 jmcomic 主请求的代理口径一致。
+- `hud\network.py`：`_meta()` 不再永久缓存 proxies——`invalidate_meta()` 会在切换后清掉，
+  测速不再拿旧出口；`_get()` 改用 `requests.Session(trust_env=...)`，直连档的测速同样绕开
+  环境变量代理。
+- `hud\webcheckin.py`：`_probe()` 与主请求共用同一套代理解析，签到探测不再走错代理。
+
+### Changed
+
+- `hud\prefs.py`：`ALLOWED` 新增 `network_mode` / `network_fallback`，用于记住用户选的网络
+  档位和停 VPN 后的回落目标。
+
 ## [2.0.19] - 2026-12-04
 
 ### Summary

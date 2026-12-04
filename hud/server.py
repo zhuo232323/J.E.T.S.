@@ -49,6 +49,7 @@ POST_PATHS = frozenset({
     "/api/account/auto-checkin", "/api/translate/settings", "/api/translate",
     "/api/cover/settings", "/api/memory/settings", "/api/memory/limits",
     "/api/memory/clear", "/api/network/optimize", "/api/network/manual",
+    "/api/network/mode",
     "/api/settings", "/api/prefs", "/api/library/rename", "/api/library/delete",
     "/api/library/delete-duplicates", "/api/library/mkdir", "/api/library/reveal",
     "/api/library/append-ids", "/api/library/import/pick",
@@ -332,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/proxy/test":
             app.proxy_test_async()
             return self._json({"ok": True})
+        if path == "/api/network/mode":
+            return self._json({"ok": True, **app.set_network_mode(body.get("mode", ""))})
         if path == "/api/vpn/install":
             return self._json(app.vpn_install_async(
                 body.get("version", ""), body.get("mirror", ""), body.get("force", False)))

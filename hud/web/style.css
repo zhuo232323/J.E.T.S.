@@ -1369,6 +1369,40 @@ pre.diag { margin-top: 8px; max-height: 32vh; }
   border-color: rgba(255, 107, 157, 0.55);
   background: var(--accent-soft);
 }
+/* 网络模式三档开关（代理页「当前网络」卡片顶部） */
+.net-mode {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.net-mode-btn {
+  flex: 1 1 0;
+  min-width: 108px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.35;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.08s;
+}
+.net-mode-btn:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.net-mode-btn:active { transform: translateY(1px); }
+.net-mode-btn b { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.net-mode-btn span { font-size: 11px; color: var(--muted); }
+.net-mode-btn.active {
+  border-color: rgba(255, 107, 157, 0.55);
+  background: var(--accent-soft);
+}
+.net-mode-btn.warn { border-color: rgba(255, 176, 32, 0.5); }
+.net-mode-btn:disabled { opacity: 0.55; cursor: default; }
 .tier-active {
   margin-top: 9px;
   color: var(--muted);

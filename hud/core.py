@@ -82,7 +82,7 @@ from . import core_update as core_update_tool  # noqa: E402
 from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
-from .prefs import Prefs, clean_bool, clean_log_level  # noqa: E402
+from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
 
 # 线路顺序由 hud/network.py 负责，别再让 jmcomic 在建客户端时同步拉域名列表。
 net_ext.own_domains()
@@ -797,6 +797,7 @@ class HudApp:
         # 界面偏好（日志级别/库页封面开关）单独存 .hud/prefs.json，重启后继续生效。
         self.prefs = Prefs(STATE_DIR / "prefs.json")
         self._apply_saved_log_level()
+        self._restore_network_mode()
         self._cover_cache = CoverCache(STATE_DIR, self._fetch_cover)
         self._translator = LocalTranslator(
             ROOT / "models",
@@ -1086,12 +1087,34 @@ class HudApp:
         def _addr(items):
             return items[0][1] if items else ""
 
+        try:
+            desired = clean_network_mode(self.prefs.get("network_mode")) or ""
+        except Exception:  # noqa: BLE001
+            desired = ""
+        tun_on = False
+        if vpn_running:
+            try:
+                tun_on = bool((self.vpn.settings or {}).get("tun"))
+            except Exception:  # noqa: BLE001
+                tun_on = False
+
+        def _direct_note():
+            # 「直连」只对 JMComic 自己的请求生效；TUN 在内核层抓流量，别谎报成直连。
+            if tun_on:
+                return "（注意：VPN 的 TUN 模式开着，系统层流量仍会被内核接管）"
+            return ""
+
         base = {
             "configured": configured if isinstance(configured, str) else jsonable(configured),
             "follow_system": follow_system,
             "system": _addr(system_targets),
             "vpn_running": vpn_running,
             "vpn_system_proxy": vpn_system,
+            "vpn_tun": tun_on,
+            # desired：用户在界面三档开关上选的档位（prefs 记忆），
+            # mode：option.yml 与系统现状算出来的实际结果。两者不一致时界面要提示。
+            "desired": desired,
+            "trust_env": net_ext.trust_env(),
         }
         if targets:
             addr = _addr(targets)
@@ -1112,6 +1135,7 @@ class HudApp:
             detail = "option.yml 写的是跟随系统代理，但系统代理没有开启，JMComic 实际直连"
             if vpn_running:
                 detail += "；VPN 正在运行，可以点「接管 JMComic」把下载指向内核端口"
+            detail += _direct_note()
             return dict(base, mode="direct", label="直连", warn=False, proxy="", detail=detail)
         if system_targets:
             addr = _addr(system_targets)
@@ -1123,7 +1147,7 @@ class HudApp:
             detail += "；JMComic 未接管系统代理，下载仍走直连——想走代理请点 VPN 卡片的「接管 JMComic」"
             return dict(base, mode="system", label="系统代理", warn=dead, proxy="", detail=detail)
         return dict(base, mode="direct", label="直连", warn=False, proxy="",
-                    detail="JMComic 的请求直接连站点，没有使用代理")
+                    detail="JMComic 的请求直接连站点，没有使用代理" + _direct_note())
 
     # ---------- 内置内核库（jmcomic） ----------
 
@@ -3404,6 +3428,142 @@ class HudApp:
         self.conclude_task(task, state=state, error=error_text)
         reset_request_id(token)
 
+    # ---------- 网络模式（直连 / 系统代理 / VPN 接管）
+
+    def _remember_network_mode(self, alias):
+        """按写入 option.yml 的代理值记忆「网络模式」，供三档开关显示。"""
+        text = str(alias or "").strip().lower()
+        if text in ("{}", "null", "none", "off", ""):
+            mode = "direct"
+        elif text == "system":
+            mode = "system"
+        else:
+            mode = ""
+        try:
+            self.prefs.set("network_mode", mode)
+        except Exception:  # noqa: BLE001
+            LOG.exception("记忆网络模式失败")
+        net_ext.set_direct(mode == "direct")
+
+    def _persist_network_mode(self, mode, fallback=None):
+        """记录网络模式；切到 vpn 档时把上一个可用模式存成回落目标。"""
+        try:
+            if mode == "vpn":
+                previous = clean_network_mode(self.prefs.get("network_mode")) or ""
+                keep = previous if previous in ("system", "direct") else (fallback or "system")
+                self.prefs.set("network_fallback", keep)
+                self.prefs.set("network_mode", "vpn")
+            else:
+                self.prefs.set("network_mode", mode)
+        except Exception:  # noqa: BLE001
+            LOG.exception("记忆网络模式失败")
+        net_ext.set_direct(mode == "direct")
+
+    def set_network_mode(self, mode):
+        """三档网络开关：direct=显式直连 / system=系统代理 / vpn=启动内核并接管。
+
+        - direct：option.yml 写 proxies: {}，同时关掉环境变量代理
+          （trust_env=False）——用户机器上残留的 HTTP_PROXY 等不再劫持流量；
+        - system：proxies: system，跟随系统代理；
+        - vpn：先确保 mihomo 内核在跑，再把 proxies 指向本地内核端口。
+        切换后立刻重建客户端、清测速元数据缓存，避免旧出口继续生效。
+        """
+        mode = clean_network_mode(mode)
+        if mode not in ("direct", "system", "vpn"):
+            raise ValueError("不支持的网络模式: %s" % mode)
+
+        if mode == "vpn":
+            if self.vpn is None:
+                raise ValueError("VPN 模块不可用，无法切换 VPN 接管")
+            vpn = self.vpn
+            try:
+                running = vpn.is_running()
+            except Exception:  # noqa: BLE001
+                running = False
+            if not running:
+                try:
+                    vpn.start(tun=bool(vpn.settings.get("tun")),
+                              system_proxy=bool(vpn.settings.get("system_proxy")))
+                except Exception as exc:  # noqa: BLE001
+                    raise ValueError("VPN 启动失败：%s" % exc) from exc
+            try:
+                port = int(vpn._proxy_port() or 7890)
+            except (TypeError, ValueError):
+                port = 7890
+            target = "http://127.0.0.1:%d" % port
+        elif mode == "direct":
+            target = "{}"
+        else:
+            target = "system"
+
+        try:
+            applied = proxy_tool.apply_proxy(str(OPTION_PATH), target)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("写入 option.yml 失败：%s" % exc) from exc
+        if not applied:
+            raise ValueError("写入 option.yml 失败（找不到 proxies: 这一行）")
+
+        self._persist_network_mode(mode, fallback="system")
+        self.invalidate()
+        if self.network is not None:
+            self.network.invalidate_meta()
+        LOG.info("网络模式已切换: %s -> option.yml proxies: %s", mode, target)
+        self.events.push("network_mode", mode=mode, target=target,
+                         status=self.proxy_status())
+        self.events.push("log", level="info", source="hud",
+                         text="网络模式已切换：%s（proxies: %s）" % (mode, target))
+        return {"mode": mode, "target": target,
+                "status": self.proxy_status(), "net_mode": self.net_mode()}
+
+    def _restore_network_mode(self):
+        """启动时恢复显式直连开关：prefs 记忆的档位 + option.yml 实际没配代理。"""
+        try:
+            mode = clean_network_mode(self.prefs.get("network_mode")) or ""
+            try:
+                configured = self.option().client.postman.meta_data.proxies
+            except Exception:  # noqa: BLE001
+                configured = None
+            empty = str(configured or "").strip().lower() in ("{}", "null", "none", "off", "")
+            net_ext.set_direct(mode == "direct" or empty)
+            if empty and mode != "direct":
+                LOG.info("option.yml 未配置代理，按显式直连处理")
+        except Exception:  # noqa: BLE001
+            LOG.exception("恢复网络模式失败")
+
+    def _rollback_option_proxy_after_vpn_stop(self, port):
+        """option.yml 还指向内核端口时（切过「VPN 接管」），停内核后回落。
+
+        否则 proxies: http://127.0.0.1:<port> 指向已死的端口，下载必失败。
+        回落目标是切换前记下的模式（network_fallback），默认跟随系统代理。
+        """
+        try:
+            if self.prefs.get("network_mode") != "vpn":
+                return
+            expected = "http://127.0.0.1:%d" % int(port or 7890)
+            option = self.option()
+            configured = option.client.postman.meta_data.proxies
+            if str(configured).strip().lower() != expected:
+                LOG.info("option.yml 代理 %r 与内核端口 %s 不符，不回滚",
+                         configured, expected)
+                return
+            fallback = clean_network_mode(self.prefs.get("network_fallback")) or "system"
+            if not proxy_tool.apply_proxy(str(OPTION_PATH), fallback):
+                LOG.warning("停 VPN 后回写 option.yml 失败")
+                return
+            try:
+                self.prefs.set("network_mode", fallback)
+            except Exception:  # noqa: BLE001
+                LOG.exception("记录回落模式失败")
+            net_ext.set_direct(fallback == "direct")
+            self.invalidate()
+            if self.network is not None:
+                self.network.invalidate_meta()
+            LOG.info("停 VPN 后 option.yml 回落为 %s", fallback)
+            self.events.push("network_mode", mode=fallback, target=fallback,
+                             status=self.proxy_status())
+        except Exception:  # noqa: BLE001
+            LOG.exception("停 VPN 后回滚 option.yml 失败")
+
     # ---------- 代理
 
     def proxy_status(self):
@@ -3443,8 +3603,8 @@ class HudApp:
 
     def proxy_apply_async(self, value):
         def run():
-            value = str(value or "").strip()
-            alias = proxy_tool.ALIASES.get(value.lower(), value)
+            target = str(value or "").strip()
+            alias = proxy_tool.ALIASES.get(target.lower(), target)
             try:
                 if alias not in ("system", "null", "{}") and "://" not in alias and ":" in alias:
                     ok, use, message = proxy_tool.probe(alias, timeout=8)
@@ -3455,7 +3615,11 @@ class HudApp:
                         return
                     alias = use
                 if proxy_tool.apply_proxy(str(OPTION_PATH), alias):
+                    # 同步三档网络开关的记忆，让界面上的开关与 option.yml 一致。
+                    self._remember_network_mode(alias)
                     self.invalidate()
+                    if self.network is not None:
+                        self.network.invalidate_meta()
                     LOG.info("代理已写入 option.yml: %s", alias)
                     self.events.push("proxy_apply", ok=True, value=alias,
                                      status=self.proxy_status())
@@ -3628,9 +3792,16 @@ class HudApp:
         return status
 
     def vpn_stop(self):
-        status = self._vpn_or_raise().stop()
+        vpn = self._vpn_or_raise()
+        # 端口要在 stop 之前取：停掉内核后 run_info 会被清空，拿不到当时的端口。
+        try:
+            port = int(vpn._proxy_port() or 7890)
+        except (TypeError, ValueError):
+            port = 7890
+        status = vpn.stop()
         self.events.push("vpn", action="stop", ok=True, status=status)
         self.events.push("log", level="info", source="vpn", text="mihomo 已停止")
+        self._rollback_option_proxy_after_vpn_stop(port)
         return status
 
     def vpn_set_subscription_async(self, source):
@@ -3697,16 +3868,23 @@ class HudApp:
         vpn = self._vpn_or_raise()
         if str(action or "on").lower() in ("off", "system", "reset"):
             value = "system"
+            mode = "system"
         else:
             status = vpn.status()
             if not status.get("running"):
                 raise VpnError("VPN 尚未启动，无法让 JMComic 走 VPN 端口")
             value = "http://127.0.0.1:%d" % int(status.get("port") or 7890)
+            mode = "vpn"
         if not proxy_tool.apply_proxy(str(OPTION_PATH), value):
             raise VpnError("写入 option.yml 失败")
+        self._persist_network_mode(mode, fallback="system")
         self.invalidate()
+        if self.network is not None:
+            self.network.invalidate_meta()
         self.events.push("log", level="info", source="vpn",
                          text="JMComic 代理已设置为 %s" % value)
+        self.events.push("network_mode", mode=mode, target=value,
+                         status=self.proxy_status())
         return {"ok": True, "value": value, "status": self.proxy_status()}
 
     def vpn_open_dir(self):

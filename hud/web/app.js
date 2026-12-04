@@ -277,6 +277,7 @@ function renderStatus(status) {
   pill.className = 'pill ' + (kind === 'direct' ? 'online' : 'proxy') + (net.warn ? ' warn' : '');
   pill.textContent = net.label || (kind === 'direct' ? '直连' : '代理');
   pill.title = net.detail || (kind === 'direct' ? '未使用代理' : JSON.stringify(status.effective_proxies || {}));
+  renderNetMode(net.desired || '', netModeWarn(net));
 
   const about = [
     ['HUD 版本', status.version],
@@ -2649,6 +2650,55 @@ async function vpnApplyJmcomic(action) {
   }
 }
 
+/* 网络模式三档开关：直连 / 系统代理 / VPN 接管 */
+let netModeBusy = false;
+
+function netModeWarn(net) {
+  const desired = net.desired || '';
+  if (desired === 'direct' && net.vpn_tun) {
+    return '已选「直连」：JMComic 自身请求不经过任何代理，但 VPN 的 TUN 模式开着，系统层流量仍会被内核接管。';
+  }
+  if (desired && net.mode && desired !== net.mode) {
+    if (desired === 'vpn' && !net.vpn_running) {
+      return '已选「VPN 接管」，但内核没有在运行，点一下该档重试。';
+    }
+    return '开关档位与 option.yml 实际配置不一致（可能被手动修改过）。';
+  }
+  return '';
+}
+
+function renderNetMode(desired, warnReason) {
+  const buttons = document.querySelectorAll('#netModeSwitch .net-mode-btn');
+  buttons.forEach((btn) => {
+    const active = btn.dataset.mode === desired;
+    btn.classList.toggle('active', active);
+    btn.classList.toggle('warn', active && !!warnReason);
+  });
+  const hint = $('#netModeHint');
+  if (hint) hint.textContent = warnReason || '切换后立即写入 option.yml 并重建连接，不需要重启 HUD。';
+}
+
+async function setNetworkMode(mode) {
+  if (netModeBusy) return;
+  netModeBusy = true;
+  const buttons = document.querySelectorAll('#netModeSwitch .net-mode-btn');
+  buttons.forEach((btn) => { btn.disabled = true; });
+  const names = { direct: '直连', system: '系统代理', vpn: 'VPN 接管' };
+  try {
+    const result = await api('/api/network/mode', { mode });
+    renderNetMode(result.mode || mode, '');
+    toast('网络模式已切换：' + (names[result.mode] || result.mode), 'ok');
+  } catch (e) {
+    toast('切换失败：' + e.message, 'err');
+  } finally {
+    netModeBusy = false;
+    buttons.forEach((btn) => { btn.disabled = false; });
+    refreshStatus();
+    refreshProxyStatus();
+    refreshVpn(true);
+  }
+}
+
 function vpnFmtBytes(bytes) {
   const value = Number(bytes);
   if (!Number.isFinite(value) || value < 0) return '—';
@@ -4234,6 +4284,11 @@ function handleEvent(event) {
       else if (event.error) toast('网络测速失败：' + event.error, 'err');
       loadNetwork(true);
       break;
+    case 'network_mode':
+      refreshStatus();
+      refreshProxyStatus();
+      refreshVpn(true);
+      break;
     case 'schedule':
       loadSchedule(true);
       break;
@@ -4632,6 +4687,9 @@ function bindUI() {
   $('#btnProxyTest').addEventListener('click', proxyTest);
   $('#btnProxySystem').addEventListener('click', () => proxyApply('system'));
   $('#btnProxyOff').addEventListener('click', () => proxyApply('off'));
+  $('#netModeDirect').addEventListener('click', () => setNetworkMode('direct'));
+  $('#netModeSystem').addEventListener('click', () => setNetworkMode('system'));
+  $('#netModeVpn').addEventListener('click', () => setNetworkMode('vpn'));
   $('#btnProxyApply').addEventListener('click', () => proxyApply($('#proxyInput').value));
   $('#proxyInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') proxyApply($('#proxyInput').value);

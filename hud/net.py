@@ -23,7 +23,8 @@ from jmcomic.common import Postman
 LOG = logging.getLogger("jmhud.net")
 
 # 单次请求能接受的会话级参数；其余 meta_data 键（cookies 等）单独处理。
-SESSION_KEYS = ("headers", "timeout", "verify", "proxies", "proxy", "impersonate")
+SESSION_KEYS = ("headers", "timeout", "verify", "proxies", "proxy", "impersonate",
+                "trust_env")
 
 # 连接超时：失效域名 / 被黑洞的 IP 最多等这么久，而不是整整一个读超时。
 CONNECT_TIMEOUT = 6.0
@@ -35,6 +36,32 @@ MEDIA_TIMEOUT = 30.0
 # 图床连续失败这么多次后冷却一段时间，重试时先跳过它，别再一个域名烧 15s。
 DOMAIN_FAIL_LIMIT = 2
 DOMAIN_COOLDOWN = 600.0
+
+# 显式直连开关（HUD「网络模式」三档里的「直连」）。
+#
+# 为什么需要它：curl_cffi 的 trust_env 默认为 True，会去读 HTTP_PROXY /
+# HTTPS_PROXY / ALL_PROXY / NO_PROXY 等环境变量；jmcomic 又把
+# ProxyBuilder.system_proxy() 塞成默认代理。所以「proxies 写成 {}」只代表
+# 「不传显式代理」，用户机器上残留的环境变量代理照样会把流量劫走——看起来
+# 是直连，实际还是绕了一圈，出问题极难排查。显式直连时统一传
+# trust_env=False，才是真的不碰任何代理。
+_DIRECT = {"enabled": False}
+
+
+def set_direct(enabled) -> bool:
+    """设置是否显式直连；返回设置后的值。"""
+    _DIRECT["enabled"] = bool(enabled)
+    LOG.info("显式直连：%s", "开" if _DIRECT["enabled"] else "关")
+    return _DIRECT["enabled"]
+
+
+def direct_enabled() -> bool:
+    return _DIRECT["enabled"]
+
+
+def trust_env() -> bool:
+    """自建 transport 该传的 trust_env：显式直连为 False，其余保持默认。"""
+    return not _DIRECT["enabled"]
 
 
 def keepalive_enabled() -> bool:
@@ -53,6 +80,29 @@ def host_of(url) -> str:
 
 def is_media_url(url) -> bool:
     return "/media/" in str(url or "")
+
+
+def resolve_proxies(meta):
+    """把 postman meta 里的 proxies 规整成 curl_cffi 能用的 dict。
+
+    option.yml 里 proxies 可能是字符串（"system" / "http://127.0.0.1:7890"），
+    直接传给 curl_cffi 会报 "'str' object has no attribute 'get'"。这里按
+    jmcomic 的规则（ProxyBuilder.build_by_str）统一转换，测速、签到探测、
+    主请求都走同一套语义，避免各路径行为不一致。
+    """
+    proxies = (meta or {}).get("proxies")
+    if proxies is None:
+        return None
+    if isinstance(proxies, dict):
+        return proxies or None
+    try:
+        from jmcomic.common import ProxyBuilder
+
+        built = ProxyBuilder.build_by_str(str(proxies))
+    except Exception:  # noqa: BLE001
+        LOG.debug("代理字符串解析失败: %r", proxies, exc_info=True)
+        return None
+    return built or None
 
 
 class DomainHealth:
@@ -162,17 +212,29 @@ class KeepAlivePostman(Postman):
         self._local = threading.local()
         self._sessions = []
         self._sessions_lock = threading.Lock()
+        # 会话世代：代理 / trust_env 这类「建会话时固化」的参数变了就 +1，
+        # 各线程下次请求发现世代不一致就自建新会话，不用等进程重启。
+        self._generation = 0
 
     # ---------- 会话管理
 
+    def bump(self):
+        """作废所有线程的既有会话（代理配置变化后调用）。"""
+        with self._sessions_lock:
+            self._generation += 1
+        self._drop_session()
+
     def _session(self):
         session = getattr(self._local, "session", None)
-        if session is not None:
+        if session is not None and getattr(self._local, "gen", None) == self._generation:
             return session
+        if session is not None:
+            self._drop_session()
         from curl_cffi import requests as cffi_requests
 
         meta = self.meta_data
         kwargs = {key: meta[key] for key in SESSION_KEYS if meta.get(key) is not None}
+        kwargs.setdefault("trust_env", trust_env())
         session = cffi_requests.Session(**kwargs)
         cookies = meta.get("cookies")
         if cookies:
@@ -181,6 +243,7 @@ class KeepAlivePostman(Postman):
             except Exception:  # noqa: BLE001
                 LOG.debug("keep-alive 会话写入 cookies 失败", exc_info=True)
         self._local.session = session
+        self._local.gen = self._generation
         with self._sessions_lock:
             self._sessions.append(session)
         return session
@@ -190,6 +253,7 @@ class KeepAlivePostman(Postman):
         if session is None:
             return
         self._local.session = None
+        self._local.gen = None
         with self._sessions_lock:
             if session in self._sessions:
                 self._sessions.remove(session)
@@ -199,6 +263,9 @@ class KeepAlivePostman(Postman):
             pass
 
     def close(self):
+        # 清掉各线程的 thread-local：否则 close() 之后该线程再发请求，
+        # 还是会命中已 close 的会话，连接行为不可预期。
+        self._drop_session()
         with self._sessions_lock:
             sessions, self._sessions = self._sessions, []
         for session in sessions:

@@ -88,6 +88,7 @@ class WebCheckin:
     def _probe(self, domain):
         try:
             from curl_cffi import requests
+            from . import net as hud_net
         except Exception:  # noqa: BLE001
             return False
         meta = {}
@@ -99,10 +100,14 @@ class WebCheckin:
                   "allow_redirects": True}
         if meta.get("verify"):
             kwargs["verify"] = meta["verify"]
-        if isinstance(meta.get("proxies"), dict) and meta["proxies"]:
-            kwargs["proxies"] = meta["proxies"]
+        # 代理字符串（option.yml 里是 "system" 这类）也要转成 dict；
+        # 显式直连时禁用环境变量代理，与主请求走同一开关。
+        proxies = hud_net.resolve_proxies(meta)
+        if proxies:
+            kwargs["proxies"] = proxies
+        session = requests.Session(trust_env=hud_net.trust_env())
         try:
-            resp = requests.get("https://%s/" % domain, **kwargs)
+            resp = session.get("https://%s/" % domain, **kwargs)
             ok = 200 <= int(resp.status_code) < 400
             LOG.info("网页签到域名探测 %s -> %s", domain, resp.status_code)
             return ok
