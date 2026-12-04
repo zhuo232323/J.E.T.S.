@@ -384,6 +384,22 @@ def page_gap(local_count, remote_count):
     return max(0, remote - local)
 
 
+def _repair_failure_text(album_failed, page_failed, conflict_pages):
+    """修复任务的失败文案。
+
+    「整本没读到」和「某页没补回」是两回事，混在一个计数里会显示成
+    「有 1 页没能补回」，让用户以为只差一页。
+    """
+    parts = []
+    if album_failed:
+        parts.append("%d 个本子读取失败" % album_failed)
+    if page_failed:
+        parts.append("%d 页没能补回" % page_failed)
+    if conflict_pages:
+        parts.append("%d 页因章节目录重名无法定位" % conflict_pages)
+    return "，".join(parts) + "，详见任务日志"
+
+
 def parse_ids(text):
     raw = str(text or "").strip()
     # 允许「350234 - 350238」这种带空格的号段写法。
@@ -3147,6 +3163,9 @@ class HudApp:
         error = None
         repaired = 0
         failed = 0
+        album_failed = 0
+        page_failed = 0
+        conflict_pages = 0
         try:
             option = self._repair_option()
             client = self.client()
@@ -3158,6 +3177,7 @@ class HudApp:
                     library_index.bare_id(rel) if rel.strip().isdigit() else None)
                 if not album_id:
                     failed += 1
+                    album_failed += 1
                     task.failed += 1
                     task.write_log("warn", "跳过（目录名里没有车号）：%s" % rel)
                     continue
@@ -3165,13 +3185,25 @@ class HudApp:
                     album = client.get_album_detail(album_id)
                     plan = repair_tool.plan(album, option, album_dir, client=client)
                     missing = plan["missing"]
+                    conflicts = plan.get("conflicts") or []
                 except Exception as exc:  # noqa: BLE001
                     failed += 1
+                    album_failed += 1
                     task.failed += 1
                     task.write_log("error", "读取 %s 失败：%s" % (album_id, exc))
                     LOG.warning("修复任务 %s 读取本子 %s 失败: %s", task.id, album_id, exc)
                     continue
-                task.total += len(missing)
+                album_conflicts = sum(int(item.get("pages") or 0) for item in conflicts)
+                if conflicts:
+                    conflict_pages += album_conflicts
+                    failed += album_conflicts
+                    task.failed += album_conflicts
+                    for item in conflicts[:3]:
+                        task.write_log("warn", "章节目录重名，无法定位：%s（%d 页）"
+                                       % (item.get("path"), item.get("pages") or 0))
+                    LOG.warning("修复任务 %s 本子 %s 有 %d 处路径冲突: %s",
+                                task.id, album_id, len(conflicts), conflicts[:3])
+                task.total += len(missing) + album_conflicts
                 self.events.push("task", task=task.snapshot())
                 task.write_log("info", "本子 %s：共 %d 页，缺 %d 页"
                                % (album_id, plan["total"], len(missing)))
@@ -3190,6 +3222,7 @@ class HudApp:
                 repaired += ok
                 task.done = repaired
                 failed += len(fails)
+                page_failed += len(fails)
                 task.failed += len(fails)
                 for item in fails[:3]:
                     task.write_log("error", "%s：%s" % (item["path"], item["error"]))
@@ -3209,7 +3242,7 @@ class HudApp:
             error_text = "%s: %s" % (type(error).__name__, error)
         elif failed:
             state = "partial"
-            error_text = "有 %d 页没能补回，详见任务日志" % failed
+            error_text = _repair_failure_text(album_failed, page_failed, conflict_pages)
         else:
             state = "success"
             error_text = None

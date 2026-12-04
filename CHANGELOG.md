@@ -6,6 +6,42 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.16] - 2026-12-04
+
+### Summary
+
+对「补回缺失页面」做了一轮针对性加固。之前的实现有 5 个可复现的缺陷：两话目录名归一化后
+相同时会静默丢页、任务还报成功，用户永远修不好；章节层目录按当前接口数据重算，站点改过
+标题就会把整章重下一遍（旧文件还留着，库里图片数虚高）；「整本没读到」和「某页没补回」
+混成一个计数，提示成「有 1 页没能补回」；中断写入留下的半截文件被当成已下载，之后永远
+不再补；`parse_rels` 漏挡结尾的 `/..`，手工构造请求时能把缺页写到下载根目录里。
+
+### Fixed
+
+- `hud/repair.py`：`plan()` 会发现「两个不同的页算出同一个目标路径」——章节目录名重名时
+  给后来者加车号后缀（`第01话_ 前篇-<photo_id>`），仍无法区分的（同一章内两页同名）收进
+  返回值的 `conflicts`，不再 `continue` 静默丢页；任务据此报 `partial` 而不是成功。
+- `hud/repair.py`：新增 `_align_chapter_dir()`，章节目录先向磁盘现状对齐（同名、归一化同名、
+  序号相同），站点改过章节标题或增删章节时复用已有目录，不再整章重复下载。
+- `hud/repair.py`：新增 `is_usable_image()`，按图片头与结尾标记（jpeg 的 `FFD9`、png 的
+  `IEND`、gif 的 `0x3B`、webp 的 RIFF 长度字段）判断文件是否完整；`existing_variant()` 与
+  下载后校验都改用它，中断写入的半截文件会被重新下载。≥64KB 但缺结尾标记的仍算可用，
+  避免误伤被第三方工具改写的大文件。
+- `hud/repair.py`：`parse_rels()` 拒绝任何含 `..` 段的路径（原来漏挡 `[JM123456]/..`，
+  重定基后本子目录会变成下载根目录）。
+- `hud/core.py`：`_repair_worker()` 把「本子读取失败」「页没补回」「章节目录重名无法定位」
+  分开计数，失败文案由新增的 `_repair_failure_text()` 生成，不再把整本失败说成「1 页」；
+  冲突页计入 `task.total` / `task.failed` 并把任务置为 `partial`。
+
+### Tests
+
+- 新增 `tests\manual\test_repair_hardening.py`：重名章节加后缀后四页路径唯一、同章重名页
+  上报冲突、磁盘章节目录按序号对齐、半截文件判定（jpeg/png/gif/webp 正反例）、下载结果
+  校验、`parse_rels` 穿越路径、失败文案与 worker 接线。
+- `tests\manual\test_repair.py` 的测试数据改成真实图片字节（新校验要求图片头与结尾标记）。
+- `tests\manual\run_all.py --js`：71 个用例全通过（54 Python + 17 Node），失败 0；
+  `check_html.py` 236 个 id 无重复。
+
 ## [2.0.15] - 2026-12-04
 
 ### Summary
