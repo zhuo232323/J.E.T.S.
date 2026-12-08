@@ -2752,17 +2752,20 @@ class HudApp:
         folder = self._resolve(rel)
         if not folder.is_dir():
             raise ValueError("目录不存在")
+        # 根目录有图时先算一章，再把每个有图的子目录各算一章：本子目录里
+        # 又嵌套了章节/其它版本时，库卡片上的页数（递归统计）才能和阅读
+        # 器真正能读到的页数对上，不会出现「显示 1064 页只能看 362 页」。
         chapters = []
-        if list_images(folder):
+        images = list_images(folder)
+        if images:
             chapters.append({"rel": self._rel(folder), "title": folder.name,
-                             "count": len(list_images(folder))})
-        else:
-            for child in sorted(folder.iterdir(), key=lambda p: natural_key(p.name)):
-                if child.is_dir() and not child.name.startswith("."):
-                    images = list_images(child)
-                    if images:
-                        chapters.append({"rel": self._rel(child), "title": child.name,
-                                         "count": len(images)})
+                             "count": len(images)})
+        for child in sorted(folder.iterdir(), key=lambda p: natural_key(p.name)):
+            if child.is_dir() and not child.name.startswith("."):
+                child_images = list_images(child)
+                if child_images:
+                    chapters.append({"rel": self._rel(child), "title": child.name,
+                                     "count": len(child_images)})
         return {"rel": rel, "title": folder.name, "chapters": chapters}
 
     def pages(self, rel):
