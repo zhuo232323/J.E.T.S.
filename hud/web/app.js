@@ -852,6 +852,161 @@ function closeModal() {
   state.detailRequestSeq += 1;
   state.promptSeq += 1;
   state.promptBusy = false;
+  // 关掉弹窗后旧评论请求的结果不能再写进下一次打开的弹窗。
+  commentState.seq += 1;
+  commentState.albumId = '';
+  commentState.replyTo = '';
+  commentState.replyWho = '';
+}
+
+/* ---------------------------------------------------------------- 大图预览 */
+/* 搜索结果/库详情的封面尺寸都太小，点开后在弹层里放大看。
+   orig 是原尺寸封面地址：先显示小图（立刻有内容），再静默换成原图。 */
+function openLightbox(src, title, orig) {
+  const box = $('#lightbox');
+  const body = $('#lightboxBody');
+  if (!box || !body) return;
+  $('#lightboxTitle').textContent = title || '';
+  body.innerHTML = '';
+  const img = document.createElement('img');
+  img.alt = title || '封面';
+  img.src = src || '';
+  img.dataset.small = src || '';
+  img.dataset.orig = orig || '';
+  img.addEventListener('error', () => {
+    if (img.dataset.small && img.src !== img.dataset.small) img.src = img.dataset.small;
+  });
+  body.appendChild(img);
+  box.classList.remove('hidden');
+  $('#btnLightboxOrig').hidden = !orig;
+  if (orig) {
+    const big = new Image();
+    big.onload = () => {
+      if (body.firstChild === img) {
+        img.src = orig;
+        $('#btnLightboxOrig').hidden = true;
+      }
+    };
+    big.onerror = () => {};
+    big.src = orig;
+  }
+}
+
+function closeLightbox() {
+  const box = $('#lightbox');
+  if (!box) return;
+  box.classList.add('hidden');
+  const body = $('#lightboxBody');
+  if (body) body.innerHTML = '';
+}
+
+/* ---------------------------------------------------------------- 评论 */
+const commentState = { albumId: '', page: 1, pages: 1, total: 0, seq: 0, replyTo: '', replyWho: '' };
+
+function commentsHtml(albumId) {
+  return (
+    '<div class="comments" data-album="' + esc(albumId) + '">' +
+      '<div class="comments-head"><b>评论</b><span class="meta" id="commentsMeta">加载中…</span></div>' +
+      '<div class="comments-list" id="commentsList"></div>' +
+      '<div class="comment-replybar" id="commentReplyBox" hidden>' +
+        '<span id="commentReplyTo"></span>' +
+        '<button class="mini" type="button" id="btnCancelReply">取消回复</button>' +
+      '</div>' +
+      '<textarea class="modal-textarea" id="commentInput" rows="2" maxlength="500" ' +
+        'placeholder="说点什么…（登录后才能发表）"></textarea>' +
+      '<div class="row-actions" style="margin-top:8px">' +
+        '<button class="btn primary" type="button" id="btnPostComment">发表评论</button>' +
+        '<button class="btn ghost" type="button" id="btnCommentsMore" hidden>加载更多</button>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function commentItemHtml(item, depth) {
+  const indent = Math.min(depth || 0, 3) * 18;
+  const likes = (item.likes != null) ? '　👍 ' + item.likes : '';
+  const replies = (item.replies || []).map((reply) => commentItemHtml(reply, (depth || 0) + 1)).join('');
+  return (
+    '<div class="comment" data-cid="' + esc(item.id) + '"' + (indent ? ' style="margin-left:' + indent + 'px"' : '') + '>' +
+      '<div class="comment-top">' +
+        '<span class="comment-who">' + esc(item.nickname || '匿名') + '</span>' +
+        '<span class="comment-meta">' + esc(item.at || '') + (item.spoiler ? '　剧透' : '') + esc(likes) + '</span>' +
+        '<button class="mini comment-reply" type="button" data-act="reply" data-cid="' + esc(item.id) + '" ' +
+          'data-who="' + esc(item.nickname || '') + '">回复</button>' +
+      '</div>' +
+      '<div class="comment-text">' + esc(item.content || '') + '</div>' +
+      replies +
+    '</div>'
+  );
+}
+
+async function loadComments(albumId, page = 1, append = false) {
+  const id = String(albumId || '');
+  if (!id) return;
+  commentState.albumId = id;
+  const seq = ++commentState.seq;
+  const list = $('#commentsList');
+  const meta = $('#commentsMeta');
+  if (!append && list) list.innerHTML = '<div class="empty">加载评论…</div>';
+  try {
+    const result = await api('/api/comments?id=' + enc(id) + '&page=' + page);
+    if (seq !== commentState.seq) return;
+    const data = (result && (result.data || result)) || {};
+    commentState.page = data.page || page;
+    commentState.pages = data.pages || 1;
+    commentState.total = data.total || 0;
+    const items = data.items || [];
+    if (list) {
+      const html = items.map((item) => commentItemHtml(item, 0)).join('');
+      if (append) list.insertAdjacentHTML('beforeend', html);
+      else list.innerHTML = html || '<div class="empty">还没有评论</div>';
+    }
+    if (meta) meta.textContent = commentState.total ? '共 ' + commentState.total + ' 条' : '暂无';
+    const more = $('#btnCommentsMore');
+    if (more) more.hidden = !(commentState.pages > commentState.page);
+  } catch (e) {
+    if (seq !== commentState.seq) return;
+    if (list && !append) list.innerHTML = '<div class="empty">评论加载失败：' + esc(e.message) + '</div>';
+    if (meta) meta.textContent = '';
+  }
+}
+
+function setCommentReply(cid, who) {
+  commentState.replyTo = cid || '';
+  commentState.replyWho = who || '';
+  const box = $('#commentReplyBox');
+  const label = $('#commentReplyTo');
+  if (label) label.textContent = cid ? '回复 ' + (who || cid) : '';
+  if (box) box.hidden = !cid;
+  if (cid) {
+    const input = $('#commentInput');
+    if (input) input.focus();
+  }
+}
+
+async function postComment() {
+  const albumId = commentState.albumId;
+  const input = $('#commentInput');
+  if (!albumId || !input) return;
+  const content = input.value.trim();
+  if (!content) {
+    toast('先写点内容再发表');
+    input.focus();
+    return;
+  }
+  const button = $('#btnPostComment');
+  if (button) button.disabled = true;
+  try {
+    await api('/api/comments', { id: albumId, content, reply_to: commentState.replyTo || null });
+    input.value = '';
+    setCommentReply('', '');
+    toast('评论已发表');
+    await loadComments(albumId, 1, false);
+  } catch (e) {
+    toast('发表失败：' + e.message, 'err');
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 function albumModalHtml(album) {
@@ -862,6 +1017,11 @@ function albumModalHtml(album) {
   return (
     '<h2>' + esc(album.title) + '</h2>' +
     '<div class="modal-sub">JM' + esc(album.id) + '　' + esc(album.author || '') + '</div>' +
+    '<div class="modal-cover"><img class="modal-cover-img" src="/api/cover?id=' + enc(album.id) +
+      '&w=360" alt="封面" loading="lazy"' +
+      ' data-cover-id="' + esc(album.id) + '" data-cover-title="' + esc(album.title || '') + '"' +
+      ' onerror="this.closest(\'.modal-cover\').hidden = true">' +
+      '<span class="modal-cover-tip">点封面看大图</span></div>' +
     cacheHint +
     '<div class="tags">' + tags + '</div>' +
     '<div class="detail-row"><span>页数</span><b>' + album.pages + '</b></div>' +
@@ -876,7 +1036,8 @@ function albumModalHtml(album) {
       '<button class="btn primary" onclick="downloadAlbum(\'' + esc(album.id) + '\')"' +
         (album.in_library ? ' title="本地库已有这本，重新下载会补齐缺页并覆盖同名文件"' : '') + '>' +
         (album.in_library ? '重新下载' : '下载') + '</button>' +
-    '</div>'
+    '</div>' +
+    commentsHtml(album.id)
   );
 }
 
@@ -884,6 +1045,7 @@ function renderAlbumDetail(album) {
   state.detailId = String(album.id || '');
   state.detailData = album;
   openModal(albumModalHtml(album));
+  loadComments(album.id);
 }
 
 async function showAlbumDetail(albumId, force = false) {
@@ -928,7 +1090,8 @@ function libraryDetailHtml(item) {
       '<button class="btn ghost" type="button" data-lib-open="' + esc(item.rel) + '">打开目录</button>' +
       (item.id ? '<button class="btn ghost" type="button" data-lib-enrich="' + esc(item.id) + '">联网补全</button>' : '') +
       '<button class="btn ghost" type="button" data-lib-close="1">关闭</button>' +
-    '</div>'
+    '</div>' +
+    (item.id ? commentsHtml(item.id) : '')
   );
 }
 
@@ -942,6 +1105,7 @@ function showLibraryDetail(rel) {
   state.detailRel = item.rel;
   const requestSeq = ++state.detailRequestSeq;
   openModal(libraryDetailHtml(item));
+  if (item.id) loadComments(item.id);
   if (item.id && (!item.author || !(item.tags || []).length)) enrichLibraryDetail(item, requestSeq);
 }
 
@@ -969,6 +1133,7 @@ async function enrichLibraryDetail(item, requestSeq) {
     const index = state.library.findIndex((entry) => entry.rel === item.rel);
     if (index >= 0) state.library[index] = merged;
     openModal(libraryDetailHtml(merged));
+    if (merged.id) loadComments(merged.id);
     renderLibrary(state.libraryBase);
   } catch (e) {
     if (state.detailRel === item.rel && state.detailRequestSeq === requestSeq && note) {
@@ -1013,12 +1178,16 @@ async function startDownload() {
     state.taskIdsSynced = '';
     if (result.queue) updateQueue(result.queue);
     const count = result.count || 1;
+    let message;
     if (count > 1) {
-      toast('已平均拆成 ' + count + ' 个任务（每个最多 5 个）', 'ok');
+      message = '已平均拆成 ' + count + ' 个任务（每个最多 5 个）';
     } else {
-      toast(result.position > 1 ? '已加入队列（第 ' + result.position + ' 位）' : '已开始下载');
+      message = result.position > 1 ? '已加入队列（第 ' + result.position + ' 位）' : '已开始下载';
     }
-    switchTab('download');
+    // 不自动跳到下载页：留在当前页（搜索结果/库详情）继续点，进度到「下载」页看。
+    const activeTab = document.querySelector('.tab.active');
+    const onDownloadTab = !!(activeTab && activeTab.dataset.tab === 'download');
+    toast(onDownloadTab ? message : message + '；进度见「下载」页', 'ok');
   } catch (e) {
     toast('加入队列失败：' + e.message, 'err');
   }
@@ -4356,6 +4525,15 @@ function bindUI() {
   $('#chipLibrary').addEventListener('click', () => switchTab('library'));
 
   $('#searchResults').addEventListener('click', (event) => {
+    const cover = event.target.closest('.result .cover');
+    const coverRow = cover ? cover.closest('.result') : null;
+    if (coverRow && coverRow.dataset.id) {
+      const id = coverRow.dataset.id;
+      const title = (coverRow.querySelector('.title') || {}).textContent || '';
+      openLightbox('/api/cover?id=' + enc(id) + '&w=240', (title || ('JM' + id)).trim().slice(0, 80),
+        '/api/cover?id=' + enc(id) + '&orig=1');
+      return;
+    }
     const button = event.target.closest('[data-act]');
     const row = event.target.closest('.result');
     if (!row) return;
@@ -4443,6 +4621,22 @@ function bindUI() {
 
   /* 库详情弹窗：作者 / TAG / 阅读 / 打开目录 / 联网补全，全部事件委托。 */
   $('#modalContent').addEventListener('click', (event) => {
+    const cover = event.target.closest('.modal-cover-img');
+    if (cover && cover.dataset.coverId) {
+      const cid = cover.dataset.coverId;
+      openLightbox('/api/cover?id=' + enc(cid) + '&w=240',
+        (cover.dataset.coverTitle || '').trim().slice(0, 80),
+        '/api/cover?id=' + enc(cid) + '&orig=1');
+      return;
+    }
+    const reply = event.target.closest('[data-act="reply"]');
+    if (reply) { setCommentReply(reply.dataset.cid, reply.dataset.who); return; }
+    if (event.target.closest('#btnCancelReply')) { setCommentReply('', ''); return; }
+    if (event.target.closest('#btnPostComment')) { postComment(); return; }
+    if (event.target.closest('#btnCommentsMore')) {
+      loadComments(commentState.albumId, commentState.page + 1, true);
+      return;
+    }
     const tag = event.target.closest('[data-search-tag]');
     if (tag) { jumpSearch('tag', tag.dataset.searchTag); return; }
     const author = event.target.closest('[data-search-author]');
@@ -4799,12 +4993,22 @@ function bindUI() {
     if (event.target === $('#modal')) closeModal();
   });
 
+  $('#btnLightboxClose').addEventListener('click', closeLightbox);
+  $('#lightbox').addEventListener('click', (event) => {
+    if (event.target === $('#lightbox')) closeLightbox();
+  });
+  $('#btnLightboxOrig').addEventListener('click', () => {
+    const img = $('#lightboxBody img');
+    if (img && img.dataset.orig) img.src = img.dataset.orig;
+  });
+
   document.addEventListener('keydown', (event) => {
     if (event.ctrlKey && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       $('#q').focus();
     }
     if (event.key === 'Escape') {
+      closeLightbox();
       closeModal();
       closeReader();
     }

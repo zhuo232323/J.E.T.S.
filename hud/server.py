@@ -29,6 +29,7 @@ GET_PATHS = frozenset({
     "/api/status", "/api/events", "/api/library", "/api/library/duplicates",
     "/api/tags", "/api/download/queue", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
+    "/api/comments",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
     "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
@@ -36,7 +37,7 @@ GET_PATHS = frozenset({
 })
 POST_PATHS = frozenset({
     "/api/search", "/api/ranking", "/api/local", "/api/library/enrich",
-    "/api/album", "/api/download", "/api/library/repair", "/api/repair/scan",
+    "/api/album", "/api/comments", "/api/download", "/api/library/repair", "/api/repair/scan",
     "/api/repair/scan/cancel", "/api/core/check", "/api/core/update",
     "/api/download/queue", "/api/download/cancel", "/api/download/clear",
     "/api/cancel", "/api/proxy/scan", "/api/proxy/apply", "/api/proxy/test",
@@ -220,10 +221,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(target, "image/jpeg", cache=True)
         if path == "/api/cover":
             try:
-                target = app.cover(query.get("id", ""), query.get("w", 96))
+                if query.get("orig") in ("1", "true", "yes"):
+                    target = app.cover_original(query.get("id", ""))
+                else:
+                    target = app.cover(query.get("id", ""), query.get("w", 96))
             except ValueError as e:
                 return self._error(str(e), 404)
             return self._file(target, "image/jpeg", cache=True)
+        if path == "/api/comments":
+            return self._json({"ok": True, "data": app.album_comments(
+                query.get("id", ""), query.get("page", 1))})
         if path == "/api/image":
             target = app._resolve(query.get("path", ""))
             if not target.is_file():
@@ -290,6 +297,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/album":
             return self._json({"ok": True, "data": app.album(
                 body.get("id", ""), bool(body.get("force", False)))})
+        if path == "/api/comments":
+            return self._json({"ok": True, "comment": app.post_comment(
+                body.get("id", ""), body.get("content", ""),
+                body.get("reply_to"))})
         if path == "/api/download":
             result = app.start_download(body.get("ids", ""))
             return self._json({"ok": True, "task": result["task"],

@@ -45,10 +45,11 @@ else:
 OPTION_PATH = ROOT / "option.yml"
 STATE_DIR = ROOT / ".hud"
 THUMB_DIR = STATE_DIR / "thumbs"
+COVER_DIR = STATE_DIR / "covers"
 # 日志独立放在项目根目录 logs/，不混在 .hud 状态目录里。
 LOG_DIR = ROOT / "logs"
 TASK_LOG_DIR = LOG_DIR / "tasks"
-for _d in (STATE_DIR, THUMB_DIR, LOG_DIR, TASK_LOG_DIR):
+for _d in (STATE_DIR, THUMB_DIR, COVER_DIR, LOG_DIR, TASK_LOG_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 setup_logging(ROOT)
@@ -398,6 +399,15 @@ def _repair_failure_text(album_failed, page_failed, conflict_pages):
     if conflict_pages:
         parts.append("%d 页因章节目录重名无法定位" % conflict_pages)
     return "，".join(parts) + "，详见任务日志"
+
+
+def _short_error_text(exc, fallback):
+    """把 jmcomic/网络异常压成一行能放进提示框的文案。"""
+    text = str(exc or "").strip()
+    if not text:
+        return fallback
+    line = text.splitlines()[0].strip()
+    return line[:300] or fallback
 
 
 def parse_ids(text):
@@ -793,6 +803,12 @@ class HudApp:
         self._cover_lock = threading.RLock()
         self._cover_client = None
         self._cover_client_mtime = 0
+        # 大图预览要原尺寸封面，单独一把锁，避免和缩略图互相阻塞。
+        self._cover_orig_lock = threading.Lock()
+        # 发评论必须走网页端客户端，和上面取封面/详情用的 API 客户端分开建。
+        self._comment_lock = threading.RLock()
+        self._comment_client = None
+        self._comment_client_mtime = 0
         self._cover_enabled = bool(_read_cover_settings().get("enabled", False))
         # 界面偏好（日志级别/库页封面开关）单独存 .hud/prefs.json，重启后继续生效。
         self.prefs = Prefs(STATE_DIR / "prefs.json")
@@ -972,6 +988,9 @@ class HudApp:
         with self._cover_lock:
             self._cover_client = None
             self._cover_client_mtime = 0
+        with self._comment_lock:
+            self._comment_client = None
+            self._comment_client_mtime = 0
         with self._import_meta_lock:
             self._import_meta_cached = None
             self._import_meta_mtime = 0
@@ -1486,6 +1505,117 @@ class HudApp:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("写入本子记忆失败 id=%s: %s", album_id, exc)
         return self._annotate_library_album(data)
+
+    # ---------- 评论
+
+    def _comment_http(self):
+        """写评论只有网页端接口能用：API 客户端里 album_comment 直接未实现。
+
+        网页域名用 WebCheckin 的探测结果（带缓存、跟当前代理开关一致），
+        免得这里走 jmcomic 自带的永久网域跳转——那条路径不认 HUD 的直连开关。
+        """
+        with self._comment_lock:
+            mtime = OPTION_PATH.stat().st_mtime if OPTION_PATH.exists() else 0
+            if self._comment_client is not None and mtime == self._comment_client_mtime:
+                return self._comment_client
+            option = self.option().copy_option()
+            option.client.impl = "html"
+            domain = ""
+            try:
+                if self.webcheckin is not None:
+                    domain = self.webcheckin.resolve_domain()
+            except Exception:  # noqa: BLE001
+                LOG.info("解析网页域名失败，退回 jmcomic 自动跳转", exc_info=True)
+            if domain:
+                jmcomic.JmModuleConfig.DOMAIN_HTML_LIST = [domain]
+            elif not jmcomic.JmModuleConfig.DOMAIN_HTML_LIST:
+                raise ValueError(
+                    "网页端不可用：连不上禁漫网页域名，先在「设置 → 网络」检查代理/VPN 后再发评论")
+            try:
+                option.client.retry_times = 1
+                option.client.postman.meta_data["timeout"] = 12
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                client = net_ext.wrap_client(option.new_jm_client())
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("创建网页端客户端失败: %s", exc)
+                raise ValueError("网页端不可用：%s" % _short_error_text(exc, "创建网页端客户端失败"))
+            self._comment_client = client
+            self._comment_client_mtime = mtime
+            LOG.info("创建网页端客户端（写评论用）domain=%s", domain or "自动")
+            return self._comment_client
+
+    def _reset_comment_client(self):
+        with self._comment_lock:
+            self._comment_client = None
+            self._comment_client_mtime = 0
+
+    @staticmethod
+    def _comment_item(comment):
+        return {
+            "id": str(comment.comment_id or ""),
+            "parent_id": None if comment.parent_comment_id is None
+                         else str(comment.parent_comment_id),
+            "nickname": comment.nickname or comment.username or "",
+            "content": comment.content or "",
+            "at": comment.created_at or "",
+            "likes": comment.likes,
+            "spoiler": bool(comment.is_spoiler),
+            "replies": [HudApp._comment_item(reply) for reply in (comment.replies or [])],
+        }
+
+    def album_comments(self, album_id, page=1):
+        album_id = str(album_id or "").strip()
+        if not album_id:
+            raise ValueError("缺少车号")
+        try:
+            page_no = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_no = 1
+        client = self.client()
+        try:
+            result = client.album_pagination(album_id, page=page_no)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("获取评论失败 album=%s page=%s: %s", album_id, page_no, exc)
+            raise ValueError(_short_error_text(exc, "获取评论失败"))
+        total = result.total
+        if total is None:
+            try:
+                total = self.album(album_id).get("comments")
+            except Exception:  # noqa: BLE001
+                total = None
+        return {
+            "album_id": album_id,
+            "page": page_no,
+            "total": int(total or 0),
+            "pages": result.page_count or 1,
+            "items": [self._comment_item(item) for item in (result.content or [])],
+        }
+
+    def post_comment(self, album_id, content, reply_to=None):
+        album_id = str(album_id or "").strip()
+        content = str(content or "").strip()
+        if not album_id:
+            raise ValueError("缺少车号")
+        if not content:
+            raise ValueError("评论内容不能为空")
+        if len(content) > 500:
+            content = content[:500]
+        if not _plain_cookies(self.option().auth.get("cookies")):
+            raise ValueError("请先在「设置 → 账号」登录，登录后才能发表评论")
+        reply_to = str(reply_to or "").strip() or None
+        try:
+            ret = self._comment_http().album_comment(album_id, content, comment_id=reply_to)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("发表评论失败 album=%s: %s", album_id, exc)
+            raise ValueError(_short_error_text(exc, "发表评论失败"))
+        try:
+            cid = str(ret.model().cid or "")
+        except Exception:  # noqa: BLE001
+            cid = ""
+        LOG.info("发表评论 album=%s reply_to=%s cid=%s", album_id, reply_to, cid)
+        return {"album_id": album_id, "comment_id": cid, "reply_to": reply_to}
 
     def _annotate_library_album(self, data):
         """本子详情也带上 in_library，详情弹窗里的按钮可以跟着变。"""
@@ -2712,9 +2842,37 @@ class HudApp:
                 LOG.warning("写入封面记忆失败 id=%s: %s", album_id, exc)
         return target
 
+    def cover_original(self, album_id):
+        """原尺寸封面，只给大图预览用：不走封面缩略图那条限流/退避链路。"""
+        album_id = CoverCache._album_id(album_id)
+        target = COVER_DIR / ("%s_orig.jpg" % album_id)
+        with self._cover_orig_lock:
+            try:
+                if target.is_file() and target.stat().st_size > 256:
+                    return target
+            except OSError:
+                pass
+            tmp = COVER_DIR / (".%s.%s.orig.jpg" % (album_id, threading.get_ident()))
+            try:
+                self._cover_http().download_album_cover(album_id, str(tmp), size="")
+                if not tmp.is_file() or tmp.stat().st_size < 256:
+                    raise ValueError("暂无封面大图")
+                os.replace(tmp, target)
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("封面大图抓取失败 album=%s: %s", album_id, exc)
+                raise ValueError("封面大图获取失败") from exc
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        return target
+
     def cover_status(self):
         return {"enabled": bool(self._cover_enabled),
-                "cache": str(STATE_DIR / "covers")}
+                "cache": str(COVER_DIR)}
 
     def set_cover_enabled(self, enabled):
         self._cover_enabled = bool(enabled)
@@ -2841,6 +2999,9 @@ class HudApp:
         with self._cover_lock:
             self._cover_client = None
             self._cover_client_mtime = 0
+        with self._comment_lock:
+            self._comment_client = None
+            self._comment_client_mtime = 0
         # 导入元数据客户端也一样，避免继续用旧线路。
         with self._import_meta_lock:
             self._import_meta_cached = None
@@ -4167,6 +4328,7 @@ class HudApp:
                 self._option_mtime = time.time()
             with self._client_lock:
                 self._client = None
+            self._reset_comment_client()
             self._login_at = time.time()
             self._login_state = "ok"
             self._login_error = ""
@@ -4254,6 +4416,7 @@ class HudApp:
                 self._option_mtime = time.time()
             with self._client_lock:
                 self._client = None
+            self._reset_comment_client()
             if self.checkin is not None:
                 try:
                     self.checkin.reset()

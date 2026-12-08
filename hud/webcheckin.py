@@ -128,6 +128,10 @@ class WebCheckin:
                 return domain
         return ""
 
+    def resolve_domain(self):
+        """当前可用网页域名（带缓存与可达性探测）；不可用返回空串。"""
+        return self._resolve()
+
     def _client(self):
         domain = self._resolve()
         if not domain:

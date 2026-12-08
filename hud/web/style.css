@@ -315,6 +315,7 @@ select option { background: #171a26; color: var(--text); }
 }
 .result .pick input { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }
 .result .cover {
+  cursor: zoom-in;
   flex: 0 0 46px;
   width: 46px;
   height: 62px;
@@ -1002,6 +1003,21 @@ pre.diag {
 .modal-close:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
 .modal h2 { margin: 0 0 4px; font-size: 16px; line-height: 1.45; }
 .modal .modal-sub { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+/* 详情弹窗顶部的封面：点一下走大图预览（openLightbox）。 */
+.modal-cover { position: relative; width: 168px; margin: 2px 0 12px; }
+.modal-cover[hidden] { display: none; }
+.modal .modal-cover-img {
+  width: 168px; max-height: 224px; object-fit: cover; display: block;
+  border-radius: 10px; cursor: zoom-in; background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+.modal .modal-cover-img:hover { border-color: rgba(255, 107, 157, 0.45); }
+.modal .modal-cover-tip {
+  position: absolute; left: 6px; bottom: 6px; font-size: 10.5px; color: #fff;
+  background: rgba(10, 12, 20, 0.62); padding: 2px 6px; border-radius: 999px;
+  pointer-events: none; opacity: 0; transition: opacity 0.15s;
+}
+.modal-cover:hover .modal-cover-tip { opacity: 1; }
 .modal .detail-row { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.06); font-size: 12.5px; }
 .modal .detail-row span { color: var(--muted); flex: 0 0 56px; }
 .modal .detail-row b { font-weight: 500; word-break: break-all; }
@@ -1494,4 +1510,48 @@ pre.diag { margin-top: 8px; max-height: 32vh; }
   .fab-stack { right: 10px; bottom: 10px; }
   .btn.fab { height: 30px; padding: 0 11px; font-size: 12px; }
 }
+
+/* ---------------------------------------------------------------- 大图预览 */
+.lightbox {
+  position: fixed; inset: 0; z-index: 75;
+  display: flex; flex-direction: column;
+  background: rgba(4, 6, 12, 0.9);
+  backdrop-filter: blur(6px);
+}
+.lightbox.hidden { display: none; }
+.lightbox-bar {
+  flex: 0 0 44px; height: 44px;
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+}
+.lightbox-title {
+  flex: 1; min-width: 0; font-size: 12.5px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lightbox-body {
+  flex: 1; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; overflow: auto;
+}
+.lightbox-body img {
+  max-width: 100%; max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 12px 44px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------------------------------------------------------------- 评论 */
+.comments { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.comments-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.comments-list { display: flex; flex-direction: column; gap: 9px; max-height: 264px; overflow-y: auto; padding-right: 4px; }
+.comment { background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.comment-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.comment-who { font-size: 12px; font-weight: 600; color: #d7d9e6; }
+.comment-meta { font-size: 11px; color: var(--muted); }
+.comment-reply { margin-left: auto; }
+.comment-text { margin-top: 4px; font-size: 12.5px; line-height: 1.55; color: #c8cad8; white-space: pre-wrap; word-break: break-word; }
+.comment-replybar { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.comments .modal-textarea { margin-top: 8px; }
 

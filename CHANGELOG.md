@@ -6,6 +6,25 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.0] - 2026-12-08
+
+### Summary
+
+搜索页的本子封面点一下就能看大图（和点本地库封面一样），下载按钮只排队、不再把界面拽到「下载」页；本子详情新增「评论」区，能翻页看评论（含回评、剧透标记、点赞数），登录后还能在弹窗里直接发评论、回复某一条。另外把本地库的文件树整体审计了一遍（空目录、分卷嵌套、缺页、可疑文件名），异常清单见「部署说明」第五十一节。
+
+### Added
+
+- `hud\core.py`：新增 `album_comments(album_id, page)`（走 jmcomic 的 `client.album_pagination`，API 客户端可直接读，返回 `total`/`pages`/`items`，回评递归展开成 `replies`）与 `post_comment(album_id, content, reply_to=None)`（必须网页端客户端——API 客户端里 `album_comment` 直接未实现；未登录先报「请先在设置→账号登录」；空内容/超 500 字有校验；带 `reply_to` 时按回评接口提交）。新增 `_comment_client()`：网页域名用 `WebCheckin.resolve_domain()` 的探测结果（跟当前代理/VPN/直连开关一致），并复用 `JmModuleConfig.DOMAIN_HTML_LIST`；建不出客户端时抛可读错误。新增 `cover_original(album_id)`：原尺寸封面缓存到 `.hud\covers\<id>_orig.jpg`，只给大图预览用。
+- `hud\webcheckin.py`：新增 `resolve_domain()` 公开当前可用网页域名（内部仍是原来的探测+6 小时缓存）。
+- `hud\server.py`：新路由 `GET /api/comments?id=&page=`、`POST /api/comments`（body `id`/`content`/`reply_to`），`/api/cover` 支持 `orig=1` 取原尺寸封面；三个路径同步进 `GET_PATHS`/`POST_PATHS`。
+- `hud\web\index.html` + `hud\web\app.js` + `hud\web\style.css`：搜索结果的封面可点开大图（`openLightbox`/`closeLightbox`，`Esc` 关闭、点遮罩关闭、「看原图」按钮切 `/api/cover?orig=1`）；本子详情弹窗顶部也加了封面（点开同为 `openLightbox`，封面关闭/取不到时整块隐藏）。本子详情（搜索结果弹窗与本地库详情共用）新增评论区：`commentsHtml()` 渲染列表（剧透、点赞、回评缩进、「回复」）、`loadComments()` 分页加载与「加载更多」、`setCommentReply()` 回评态、`postComment()` 发布后清空并重载第 1 页；未登录时输入框提示先登录。
+- `tests\manual\test_comment_ui.js`（离线）：评论区 DOM、分页请求 URL、回评 payload、未登录提示、大图预览开关 5 组断言。
+
+### Changed
+
+- `hud\web\app.js`：`startDownload()` 不再 `switchTab('download')`，只在当前页弹「已加入下载队列；进度见「下载」页」提示；批量下载/修复等其它入口行为不变。
+- `tests\manual\test_search_pick_ui.js`：补断言「点下载后没有切到下载页」「提示指向下载页」。
+
 ## [2.1.0] - 2026-12-04
 
 ### Summary
