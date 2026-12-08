@@ -14,11 +14,12 @@
 
 ### Added
 
-- `hud\core.py`：新增 `album_comments(album_id, page)`（走 jmcomic 的 `client.album_pagination`，API 客户端可直接读，返回 `total`/`pages`/`items`，回评递归展开成 `replies`）与 `post_comment(album_id, content, reply_to=None)`（必须网页端客户端——API 客户端里 `album_comment` 直接未实现；未登录先报「请先在设置→账号登录」；空内容/超 500 字有校验；带 `reply_to` 时按回评接口提交）。新增 `_comment_client()`：网页域名用 `WebCheckin.resolve_domain()` 的探测结果（跟当前代理/VPN/直连开关一致），并复用 `JmModuleConfig.DOMAIN_HTML_LIST`；建不出客户端时抛可读错误。新增 `cover_original(album_id)`：原尺寸封面缓存到 `.hud\covers\<id>_orig.jpg`，只给大图预览用。
+- `hud\core.py`：新增 `album_comments(album_id, page)`（走 jmcomic 的 `client.album_pagination`，API 客户端可直接读，返回 `total`/`pages`/`items`，回评递归展开成 `replies`）与 `post_comment(album_id, content, reply_to=None)`（必须网页端客户端——API 客户端里 `album_comment` 直接未实现；未登录先报「请先在设置→账号登录」；空内容/超 500 字有校验；带 `reply_to` 时按回评接口提交）。新增 `_comment_http()`：网页域名用 `WebCheckin.resolve_domain()` 的探测结果（跟当前代理/VPN/直连开关一致），并复用 `JmModuleConfig.DOMAIN_HTML_LIST`；建不出客户端时抛可读错误。新增 `cover_original(album_id)`：原尺寸封面缓存到 `.hud\covers\<id>_orig.jpg`，只给大图预览用。
 - `hud\webcheckin.py`：新增 `resolve_domain()` 公开当前可用网页域名（内部仍是原来的探测+6 小时缓存）。
 - `hud\server.py`：新路由 `GET /api/comments?id=&page=`、`POST /api/comments`（body `id`/`content`/`reply_to`），`/api/cover` 支持 `orig=1` 取原尺寸封面；三个路径同步进 `GET_PATHS`/`POST_PATHS`。
 - `hud\web\index.html` + `hud\web\app.js` + `hud\web\style.css`：搜索结果的封面可点开大图（`openLightbox`/`closeLightbox`，`Esc` 关闭、点遮罩关闭、「看原图」按钮切 `/api/cover?orig=1`）；本子详情弹窗顶部也加了封面（点开同为 `openLightbox`，封面关闭/取不到时整块隐藏）。本子详情（搜索结果弹窗与本地库详情共用）新增评论区：`commentsHtml()` 渲染列表（剧透、点赞、回评缩进、「回复」）、`loadComments()` 分页加载与「加载更多」、`setCommentReply()` 回评态、`postComment()` 发布后清空并重载第 1 页；未登录时输入框提示先登录。
-- `tests\manual\test_comment_ui.js`（离线）：评论区 DOM、分页请求 URL、回评 payload、未登录提示、大图预览开关 5 组断言。
+- `tests\manual\test_comment_ui.js`（离线）：评论区 DOM、分页请求 URL、回评 payload、未登录提示、大图预览开关、详情封面入口等断言。
+- `tests\manual\test_album_comments.py`（离线）：评论接口单测——`_comment_item` 递归映射、`album_comments` 的 total/pages 回退、空内容/未登录拦截、`post_comment` 的 trim/截断/reply_to、`_comment_http` 不被实例属性遮住。
 
 ### Changed
 
