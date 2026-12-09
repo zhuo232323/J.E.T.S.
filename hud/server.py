@@ -79,6 +79,26 @@ def _noise_count(path, status, window=60.0):
         return count or 1
 
 
+# 客户端提前断开（关窗口/刷新/长轮询被取消）属于正常现象：
+# Windows 上是 WinError 10053（ConnectionAbortedError）或 10054（ConnectionResetError），
+# Linux 上是 EPIPE/ECONNRESET。以前这类异常走通用 except 分支，被记成 500 + 整段堆栈，
+# 关闭窗口那一刻能刷出十几条 ERROR。
+_CLIENT_GONE_WINERRORS = {10053, 10054, 10058}
+_CLIENT_GONE_ERRNOS = {32, 54, 103, 104, 108}
+
+
+def _client_gone(exc):
+    """判断异常是否只是「客户端走了」，而不是服务端真的出错。"""
+    if isinstance(exc, (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in _CLIENT_GONE_WINERRORS:
+            return True
+        if getattr(exc, "errno", None) in _CLIENT_GONE_ERRNOS:
+            return True
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     app = None  # type: core.HudApp
@@ -110,7 +130,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
         self.end_headers()
         if body:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except OSError as exc:
+                if not _client_gone(exc):
+                    raise
+                # 客户端已经关掉连接：静默收尾，别再回 500 或打堆栈。
+                self._status = 499
+                self.close_connection = True
 
     def _json(self, data, status=200, allow=None):
         if allow:
@@ -131,7 +158,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "public, max-age=%d" % int(seconds))
         self.end_headers()
         if body:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except OSError as exc:
+                if not _client_gone(exc):
+                    raise
+                self._status = 499
+                self.close_connection = True
 
     def _file(self, path, content_type=None, cache=False):
         try:
@@ -179,8 +212,14 @@ class Handler(BaseHTTPRequestHandler):
             self.logger.warning("请求参数错误 %s %s: %s", "GET", path, e)
             self._error(str(e), 400)
         except Exception as e:  # noqa: BLE001
+            if _client_gone(e):
+                self._status = 499
+                return
             self.logger.exception("GET %s 未处理异常", path)
-            self._error("服务器内部错误，请查看 HUD 日志", 500)
+            try:
+                self._error("服务器内部错误，请查看 HUD 日志", 500)
+            except OSError:
+                self._status = 499
         finally:
             self._log_request("GET", path, started)
             logging_setup.reset_request_id(token)
@@ -202,8 +241,14 @@ class Handler(BaseHTTPRequestHandler):
             self.logger.warning("请求参数错误 %s %s: %s", "POST", path, e)
             self._error(str(e), 400)
         except Exception as e:  # noqa: BLE001
+            if _client_gone(e):
+                self._status = 499
+                return
             self.logger.exception("POST %s 未处理异常", path)
-            self._error("服务器内部错误，请查看 HUD 日志", 500)
+            try:
+                self._error("服务器内部错误，请查看 HUD 日志", 500)
+            except OSError:
+                self._status = 499
         finally:
             self._log_request("POST", path, started)
             logging_setup.reset_request_id(token)
@@ -558,6 +603,10 @@ class Handler(BaseHTTPRequestHandler):
             self.logger.info("%s %s -> %s (%.0fms)%s", method, path, status, duration,
                              "" if merged == 1 else "（同类重复已折叠）")
             return
+        if status == 499:
+            # 客户端自己断开：不是错误，DEBUG 里留痕即可，否则关窗口就刷一屏 ERROR。
+            self.logger.debug("%s %s -> 499（客户端已断开）", method, path)
+            return
         if status >= 500:
             level = logging.ERROR
         elif status >= 400:
@@ -577,7 +626,7 @@ class _Httpd(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        if _client_gone(exc):
             return
         super().handle_error(request, client_address)
 

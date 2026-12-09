@@ -399,7 +399,7 @@ def _repair_failure_text(album_failed, page_failed, conflict_pages):
     if page_failed:
         parts.append("%d 页没能补回" % page_failed)
     if conflict_pages:
-        parts.append("%d 页因章节目录重名无法定位" % conflict_pages)
+        parts.append("%d 页因路径冲突无法定位" % conflict_pages)
     return "，".join(parts) + "，详见任务日志"
 
 
@@ -3586,7 +3586,7 @@ class HudApp:
                     failed += album_conflicts
                     task.failed += album_conflicts
                     for item in conflicts[:3]:
-                        task.write_log("warn", "章节目录重名，无法定位：%s（%d 页）"
+                        task.write_log("warn", "多页会写到同一个文件，已跳过：%s（%d 页）"
                                        % (item.get("path"), item.get("pages") or 0))
                     LOG.warning("修复任务 %s 本子 %s 有 %d 处路径冲突: %s",
                                 task.id, album_id, len(conflicts), conflicts[:3])

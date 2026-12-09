@@ -6,6 +6,28 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.1] - 2026-12-09
+
+### Summary
+
+修复两个问题：补缺失页不再改库里的目录形态（以前修一次就在平铺的本子目录里新建一层章节
+目录，同一批图存两份、图片数虚高、阅读器只读到一份）；客户端关窗口/刷新断开长连接时，
+服务端不再刷 500 和整段 ERROR 堆栈。
+
+### Fixed
+
+- `hud\repair.py`：新增 `album_layout()` 判断本子目录形态（flat/chaptered/mixed/empty）。
+  flat（图片直接在本子根目录）和「章节目录不存在」的 mixed 本子，缺页直接平铺回本子根目录，
+  不再按 `dir_rule` 新建章节目录；已有章节目录的 mixed/chaptered 本子照旧补进原文
+  件夹。`download_missing()` 在下载失败或图片校验不通过时收掉为这一页新建的空目录。
+- `hud\core.py`：路径冲突的提示由「章节目录重名，无法定位」改为「多页会写到同一个文件，已跳过」。
+- `hud\server.py`：`BrokenPipeError`/`ConnectionAbortedError`/`ConnectionResetError`（含
+  WinError 10053/10054/10058、errno 32/54/103/104/108）统一按「客户端已断开」处理：
+  响应写失败记为 499 并标记关闭连接，不再落进通用异常分支记 ERROR；`_Httpd.handle_error()`
+  同样识别，日志里最多一条 DEBUG。
+- 测试：新增 `tests\manual\test_repair_layout.py`（平铺/混合/章节/空目录四种形态，规划不建
+  目录、失败不留空目录）。
+
 ## [2.3.0] - 2026-12-09
 
 ### Summary

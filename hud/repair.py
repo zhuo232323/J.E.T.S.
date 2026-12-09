@@ -125,6 +125,59 @@ def existing_variant(path):
     return None
 
 
+def _dir_has_images(path):
+    """目录里是否直接放着图片（不看子目录）。"""
+    try:
+        for child in Path(path).iterdir():
+            if child.is_file() and child.suffix.lower() in IMAGE_SUFFIXES:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def album_layout(base):
+    """磁盘上这个本子当前的目录形态。
+
+    - flat：图片直接铺在本子根目录（HUD 里绝大多数本子都是这样）
+    - chaptered：图片都在章节目录里
+    - mixed：根目录和章节目录里都有图片
+    - empty：还没有图片
+    """
+    base = Path(base)
+    root_images = 0
+    chapter_dirs = 0
+    try:
+        entries = list(base.iterdir())
+    except OSError:
+        return "empty"
+    for entry in entries:
+        if entry.is_dir():
+            if _dir_has_images(entry):
+                chapter_dirs += 1
+        elif entry.is_file() and entry.suffix.lower() in IMAGE_SUFFIXES:
+            root_images += 1
+    if root_images and chapter_dirs:
+        return "mixed"
+    if root_images:
+        return "flat"
+    if chapter_dirs:
+        return "chaptered"
+    return "empty"
+
+
+def _prune_empty_dirs(start, stop):
+    """下载失败后，把为它新建出来的空目录收掉，别在树里留下空壳。"""
+    cur = Path(start)
+    stop = Path(stop)
+    while cur != stop and stop in cur.parents:
+        try:
+            cur.rmdir()
+        except OSError:
+            return
+        cur = cur.parent
+
+
 def _image_filepath(option, image):
     """纯计算图片路径，不触发 jmcomic 的隐式建目录副作用。
 
@@ -234,6 +287,7 @@ def plan(album, option, album_dir, client=None):
     修不好；现在会明确报出来（章节重名的已尽量加车号/序号避免冲突）。
     """
     base = Path(album_dir)
+    layout = album_layout(base)
     photos = []
     for photo in album:
         if getattr(photo, "page_arr", None) is None and client is not None:
@@ -253,7 +307,17 @@ def plan(album, option, album_dir, client=None):
         live_name = parts[-1] if parts else None
         parent = base.joinpath(*parts[:-1]) if parts else base
         name = _align_chapter_dir(parent, live_name) if live_name else None
-        targets = [_target_path(option, image, album, base, name) for image in images]
+        # 库里是「平铺」形态（图片直接在本子根目录）时，缺页也平铺回去。
+        # 以前这里一律按 dir_rule 建章节目录，修一次缺页就在本子目录里多出
+        # 一层和根目录图片重复的章节目录，图片数虚高、阅读器还只读到其中一份。
+        # 只有章节目录已经存在（mixed/chaptered）时才继续往章节目录里补。
+        flat = layout in ("flat", "mixed") and not _dir_has_images(
+            base.joinpath(*parts) if parts else base)
+        if flat:
+            name = None
+            targets = [base / _image_filepath(option, image).name for image in images]
+        else:
+            targets = [_target_path(option, image, album, base, name) for image in images]
         if name and any(str(target) in claimed for target in targets):
             # 两话目录名归一化后相同：给后来者加上车号（或序号），否则会静默丢页
             token = str(getattr(photo, "photo_id", "") or (index + 1))
@@ -282,7 +346,7 @@ def plan(album, option, album_dir, client=None):
                 continue
             if existing_variant(target) is not None:
                 continue
-            missing.append({"image": image, "path": target})
+            missing.append({"image": image, "path": target, "album_dir": str(base)})
     if conflicts:
         blocked = set(conflicts)
         missing = [item for item in missing if str(item["path"]) not in blocked]
@@ -309,12 +373,19 @@ def download_missing(client, option, entries, cancelled=None, on_progress=None,
         if cancelled():
             raise _Cancelled()
         target = Path(entry["path"])
+        album_dir = Path(entry.get("album_dir") or target.parent)
         target.parent.mkdir(parents=True, exist_ok=True)
-        client.download_by_image_detail(
-            entry["image"], str(target),
-            decode_image=bool(option.download.image.decode))
+        try:
+            client.download_by_image_detail(
+                entry["image"], str(target),
+                decode_image=bool(option.download.image.decode))
+        except Exception:
+            # 失败时把为这一页新建的空目录收掉，别在本子目录里留空壳。
+            _prune_empty_dirs(target.parent, album_dir)
+            raise
         if is_usable_image(target):
             return None
+        _prune_empty_dirs(target.parent, album_dir)
         return "%s（下载后不是有效图片，可能写入中断）" % target.name
 
     if not entries:
