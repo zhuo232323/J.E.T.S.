@@ -664,6 +664,16 @@ select option { background: #171a26; color: var(--text); }
 .lib-filters select, .lib-filters .btn { height: 34px; font-size: 12.5px; }
 .lib-filters .btn.active { color: var(--text); border-color: rgba(255, 107, 157, 0.45); background: rgba(255, 107, 157, 0.12); }
 
+/* 一键修复缺页：从下载页挪到库页，放在筛选条下面单独一行，说明文字跟着按钮走 */
+.lib-repair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.lib-repair .meta { font-size: 12px; }
+
 /* TAG 分类面板 */
 .tag-panel {
   border: 1px solid var(--line);

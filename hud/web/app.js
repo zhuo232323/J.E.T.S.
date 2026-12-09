@@ -220,7 +220,7 @@ function switchTab(name) {
   const target = TAB_ALIAS[name] || name;
   $$('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === target));
   $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + target));
-  if (target === 'library') enterLibrary();
+  if (target === 'library') { enterLibrary(); refreshRepairScan(); }
   if (target === 'recommend') loadRecommend(false);
   if (target === 'download') { refreshQueue(); loadSchedule(true); }
   if (target === 'settings') switchSettingsGroup(state.settingsGroup);

@@ -159,6 +159,11 @@
         <div class="spacer"></div>
         <span class="meta" id="libFilterMeta"></span>
       </div>
+      <div class="lib-repair">
+        <button class="btn ghost" id="btnRepairScan" title="按车号并查详情页，比对本地图片数，把页数不够的本子排队修复；请求量约等于库里本子数，可随时停止">一键修复缺页</button>
+        <button class="btn danger ghost" id="btnRepairScanStop" hidden>停止比对</button>
+        <span class="meta" id="repairScanMeta">按车号并查详情，把页数不够的本子排进修复队列</span>
+      </div>
       <div class="tag-panel" id="libTagPanel" hidden>
         <div class="tag-panel-head">
           <span id="libTagActive">全部 TAG</span>
@@ -179,11 +184,6 @@
           <input id="downloadIds" type="text" placeholder="车号，多个用空格分隔；小号段 350234-350238；章节用 p 前缀，如 123 p456" autocomplete="off" spellcheck="false">
           <button class="btn primary" id="btnDownload">加入队列</button>
           <button class="btn danger ghost" id="btnCancel" disabled>取消当前</button>
-        </div>
-        <div class="downloadbar">
-          <button class="btn ghost" id="btnRepairScan" title="按车号并查详情页，比对本地图片数，把页数不够的本子排队修复；请求量约等于库里本子数，可随时停止">一键修复缺页</button>
-          <button class="btn danger ghost" id="btnRepairScanStop" hidden>停止比对</button>
-          <span class="meta" id="repairScanMeta">按车号并查详情，把页数不够的本子排进修复队列</span>
         </div>
         <div class="hint">一次只跑一个任务、按加入顺序执行；单次最多 200 个，超过会自动平均拆成多个任务（每个任务最多 5 个）。手动下载沿用 option.yml 的线程设置，定时任务按本页「定时任务」分区的节奏档位跑（默认图 2 / 章节 1，走代理自动降档）。</div>
       </div>

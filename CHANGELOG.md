@@ -6,6 +6,29 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.3] - 2026-12-09
+
+### Summary
+
+「一键修复缺页」的入口从下载页挪到本地库页：它比对的是库里的本子，放在库里更顺手；
+下载页「新建下载」卡片只保留车号输入与队列操作，不再混一个按全库扫描的按钮。
+
+### Changed
+
+- `hud\web\index.html`：下载页移除「一键修复缺页 / 停止比对」那一行；本地库页的筛选条
+  下方新增 `.lib-repair` 行，放同一组按钮与状态文字（`btnRepairScan`、`btnRepairScanStop`、
+  `repairScanMeta` 三个 id 保持不变）。
+- `hud\web\style.css`：新增 `.lib-repair` 布局（与筛选条同宽、按钮与说明文字一行排列）。
+- `hud\web\app.js`：切到「库」页时顺带刷新修复扫描状态；按钮的点击绑定、排队逻辑、事件
+  回填都没动，只是换了挂载位置。
+- 测试：`tests\manual\test_repair_scan_ui.py` 校验按钮只在库页、位于年龄确认之后、绑定与
+  切页刷新仍在、下载页无残留。
+
+### Fixed
+
+- 下载页与库页各自出现一份「修复」入口时容易点错：现在全库扫描只在库页，
+  下载页只处理当前队列。
+
 ## [2.3.2] - 2026-12-09
 
 ### Summary
