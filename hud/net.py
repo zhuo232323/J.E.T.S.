@@ -120,11 +120,16 @@ class DomainHealth:
         if not host:
             return 0
         with self._lock:
+            now = time.time()
             count = self._fails.get(host, 0) + 1
             self._fails[host] = count
+            until = self._until.get(host)
+            # 已经在冷却里就只是续期，日志只在「刚进入冷却」时打一条：
+            # 一个域名一次故障会连续失败多次，每次都打会让日志被同一句刷屏。
+            entered = count >= self.limit and (until is None or until <= now)
             if count >= self.limit:
-                self._until[host] = time.time() + self.cooldown
-        if count >= self.limit:
+                self._until[host] = now + self.cooldown
+        if entered:
             LOG.info("图床进入冷却 %.0fs（连续失败 %d 次）: %s", self.cooldown, count, host)
         return count
 
@@ -312,11 +317,16 @@ class KeepAlivePostman(Postman):
 
 
 def _patch_domain_choice(client, health):
-    """让重试优先跳过冷却中的图床，并在两次重试之间做指数退避。"""
+    """让重试优先跳过冷却中的域名，并在两次重试之间做指数退避。
+
+    以前只对图片域名过滤，主站/接口域名（日志里的 ``/album?id=`` 这类）照样
+    会挑中冷却中的域名，一个域名刚冷却又被下一个请求撞上，超时日志停不下来。
+    这里对两类域名一视同仁：还有活着的域名就绝不碰冷却中的。
+    """
     original_pick = getattr(client, "_pick_domain", None)
     if callable(original_pick):
         def pick_domain(candidates, use_image_domains=False):
-            if use_image_domains and candidates:
+            if candidates:
                 alive = [d for d in candidates if not health.cooling(d)]
                 if alive:
                     candidates = alive
