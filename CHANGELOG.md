@@ -6,6 +6,34 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.3] - 2026-12-09
+
+### Summary
+
+记忆文件夹默认不再按条数设上限，改为自动清理已经失效的信息：过期的搜索页、本子详情与封面，
+官网已下架的本子，目标目录已不存在的导入记录，以及超期的导入失败记录。本地库里还在的本子详情
+始终保留（缺页修复还要用它的页数）。界面上限输入填 `0` 即表示无上限，并新增「立即清理」。
+
+### Changed
+
+- `hud\memory.py`：四个上限默认值改为 `0`（无上限），`LIMIT_RANGES` 全部从 0 起；新增
+  `prune_expired()`：按 TTL 清理详情/搜索页/封面/失败记录，删除目标已不存在的导入记录，
+  并抽查「已下架」的本子详情（复用封面轻量客户端，网络出错不删）；`status()` 增加
+  `unlimited`、`cover_ttl_days`、`failure_ttl_days`、`auto_prune`。上限仍可显式设置，设了才按条数裁剪。
+- `hud\core.py`：后台线程 `memory-prune` 在启动 25 秒后清理一次，之后每 30 分钟一次；新增
+  `prune_memory()` 与手动触发的 `POST /api/memory/prune`；退出时停掉清理线程。
+- `hud\web\index.html`、`hud\web\app.js`：上限输入允许 0 并提示「0 = 无上限」，新增「立即清理」，
+  状态行显示上次清理时间与清除条数。
+
+### Fixed
+
+- 记忆里残留的失效条目不会再长期占着（以前只能靠调低上限裁掉，默认 5000 条基本不会触发清理）。
+
+### Tests
+
+- 新增 `tests\manual\test_memory_prune.py`；更新 `test_memory_limits.py`、`test_memory_route.py`、
+  `test_memory_ui.js`，覆盖无上限、TTL 清理、本地库保留、下架抽查、手动清理与路由。
+
 ## [2.2.2] - 2026-12-09
 
 ### Summary

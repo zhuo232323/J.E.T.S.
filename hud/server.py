@@ -49,7 +49,8 @@ POST_PATHS = frozenset({
     "/api/account/clear", "/api/account/auto-login", "/api/account/checkin",
     "/api/account/auto-checkin", "/api/translate/settings", "/api/translate",
     "/api/cover/settings", "/api/memory/settings", "/api/memory/limits",
-    "/api/memory/clear", "/api/network/optimize", "/api/network/manual",
+    "/api/memory/clear", "/api/memory/prune", "/api/network/optimize",
+    "/api/network/manual",
     "/api/network/mode",
     "/api/settings", "/api/prefs", "/api/library/rename", "/api/library/delete",
     "/api/library/delete-duplicates", "/api/library/mkdir", "/api/library/reveal",
@@ -454,6 +455,10 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("max_covers"), body.get("max_failures"))})
         if path == "/api/memory/clear":
             return self._json({"ok": True, "memory": app.clear_memory()})
+        if path == "/api/memory/prune":
+            result = app.prune_memory() or {}
+            return self._json({"ok": True, "memory": app.memory_status(),
+                               "prune": result})
         if path == "/api/network/optimize":
             return self._json({"ok": True, "network": app.optimize_network_async()})
         if path == "/api/network/manual":

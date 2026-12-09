@@ -3545,8 +3545,18 @@ function renderMemory(data) {
     data.searches || 0, ' 个搜索页 · ',
     data.covers || 0, ' 张封面 · ',
     data.size_human || '0 B'].join('');
-  $('#memoryMeta').textContent = bits + (data.path ? ' · ' + data.path : '') +
+  let meta = bits + (data.path ? ' · ' + data.path : '') +
     (data.album_fresh_ttl_hours ? ' · 详情 ' + data.album_fresh_ttl_hours + ' 小时内直接使用' : '');
+  const prune = data.auto_prune;
+  if (prune && prune.at) {
+    const mins = Math.max(0, Math.round(Date.now() / 1000 - prune.at) / 60);
+    const removed = prune.removed || {};
+    const total = Object.keys(removed)
+      .reduce((sum, key) => sum + (Number(removed[key]) || 0), 0);
+    meta += ' · 上次清理 ' + (mins < 1 ? '刚刚' : Math.round(mins) + ' 分钟前') +
+      (total ? '，清除 ' + total + ' 条' : '');
+  }
+  $('#memoryMeta').textContent = meta;
   const failEl = $('#memoryFailures');
   if (failEl) {
     const recent = data.recent_failures || [];
@@ -3557,16 +3567,18 @@ function renderMemory(data) {
   }
   const limits = data.limit_ranges || {};
   const fields = {
-    memoryMaxAlbums: ['max_albums', 5000],
-    memoryMaxSearches: ['max_searches', 200],
-    memoryMaxCovers: ['max_covers', 3000],
-    memoryMaxFailures: ['max_failures', 1000],
+    memoryMaxAlbums: ['max_albums', 0],
+    memoryMaxSearches: ['max_searches', 0],
+    memoryMaxCovers: ['max_covers', 0],
+    memoryMaxFailures: ['max_failures', 0],
   };
   Object.keys(fields).forEach((id) => {
     const [key, fallback] = fields[id];
     const input = $('#' + id);
     if (!input) return;
-    input.value = data[key] != null ? data[key] : fallback;
+    const value = data[key] != null ? Number(data[key]) : fallback;
+    input.value = Number.isFinite(value) ? value : fallback;
+    input.title = input.value > 0 ? '' : '0 = 无上限';
     const range = limits[key];
     if (Array.isArray(range) && range.length === 2) {
       input.min = range[0];
@@ -3576,17 +3588,35 @@ function renderMemory(data) {
 }
 
 async function saveMemoryLimits() {
+  const value = (selector) => {
+    const raw = String($(selector).value || '').trim();
+    return raw === '' ? 0 : Number(raw);
+  };
   const payload = {
-    max_albums: Number($('#memoryMaxAlbums').value),
-    max_searches: Number($('#memoryMaxSearches').value),
-    max_covers: Number($('#memoryMaxCovers').value),
-    max_failures: Number($('#memoryMaxFailures').value),
+    max_albums: value('#memoryMaxAlbums'),
+    max_searches: value('#memoryMaxSearches'),
+    max_covers: value('#memoryMaxCovers'),
+    max_failures: value('#memoryMaxFailures'),
   };
   try {
     renderMemory((await api('/api/memory/limits', payload)).memory);
-    toast('记忆上限已保存，超出部分已裁剪', 'ok');
+    toast('记忆上限已保存（0 表示无上限）', 'ok');
   } catch (e) {
     toast('保存记忆上限失败：' + e.message, 'err');
+    loadMemory(true);
+  }
+}
+
+async function pruneMemory() {
+  try {
+    const result = await api('/api/memory/prune', {});
+    renderMemory(result.memory);
+    const removed = (result.prune && result.prune.removed) || {};
+    const total = Object.keys(removed)
+      .reduce((sum, key) => sum + (Number(removed[key]) || 0), 0);
+    toast(total ? '已清理 ' + total + ' 条失效记录' : '没有需要清理的失效记录', 'ok');
+  } catch (e) {
+    toast('清理失效记录失败：' + e.message, 'err');
     loadMemory(true);
   }
 }
@@ -4963,6 +4993,7 @@ function bindUI() {
   $('#btnCoverRefresh').addEventListener('click', () => loadCoverSettings(false));
   $('#memoryEnabled').addEventListener('change', (event) => setMemoryEnabled(event.target.checked));
   $('#btnMemoryLimits').addEventListener('click', saveMemoryLimits);
+  $('#btnMemoryPrune').addEventListener('click', pruneMemory);
   $('#btnMemoryRefresh').addEventListener('click', () => loadMemory(false));
   $('#btnMemoryClear').addEventListener('click', clearMemory);
   $('#btnNetworkOptimize').addEventListener('click', optimizeNetwork);

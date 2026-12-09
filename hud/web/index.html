@@ -460,17 +460,18 @@
         </div>
         <label class="checkline"><input id="memoryEnabled" type="checkbox" checked> 记住搜索页、标题/概述/标签和封面，下次优先使用</label>
         <div class="form memory-limits" id="memoryLimits">
-          <label>车号记录<input id="memoryMaxAlbums" type="number" min="100" max="50000" step="100"></label>
-          <label>搜索页缓存<input id="memoryMaxSearches" type="number" min="20" max="2000" step="20"></label>
-          <label>封面缓存<input id="memoryMaxCovers" type="number" min="100" max="20000" step="100"></label>
-          <label>导入失败记录<input id="memoryMaxFailures" type="number" min="100" max="5000" step="100"></label>
+          <label>车号记录<input id="memoryMaxAlbums" type="number" min="0" max="50000" step="100" placeholder="0 = 无上限"></label>
+          <label>搜索页缓存<input id="memoryMaxSearches" type="number" min="0" max="2000" step="20" placeholder="0 = 无上限"></label>
+          <label>封面缓存<input id="memoryMaxCovers" type="number" min="0" max="20000" step="100" placeholder="0 = 无上限"></label>
+          <label>导入失败记录<input id="memoryMaxFailures" type="number" min="0" max="5000" step="100" placeholder="0 = 无上限"></label>
         </div>
         <div class="row-actions" style="margin-top:12px">
           <button class="btn" id="btnMemoryLimits">保存上限</button>
+          <button class="btn ghost" id="btnMemoryPrune">立即清理</button>
           <button class="btn ghost" id="btnMemoryRefresh">刷新状态</button>
           <button class="btn ghost" id="btnMemoryClear">清空记忆</button>
         </div>
-        <div class="hint">缓存超过上限时自动删除最旧的记录。车号记录 100–50000，搜索页 20–2000，封面 100–20000，导入失败记录 100–5000；修改后立即按新上限裁剪。</div>
+        <div class="hint">默认无上限（填 0 表示不按条数裁剪）。后台每 30 分钟自动清理一次失效记录：超过 6 小时的搜索页、30 天没校验的详情、90 天没看的封面、官网已下架的本子、目标目录已不存在的导入记录、30 天前的导入失败记录；本地库里的本子详情不会被删除。</div>
         <div class="hint">记忆文件放在项目根目录 memory\：albums.json 记录车号信息，imported.json 记录已导入的车号，failures.json 记录导入分析时查不到的车号和原因，searches\ 缓存搜索页，covers\ 缓存封面小图。只保存公开的展示信息，不保存账号、密码或 cookies。新关键词仍需搜索一次；相同查询/筛选/页码、已记录的本子详情和封面会优先用本地记忆。清空不影响下载文件。</div>
         <div class="meta" id="memoryFailures"></div>
       </div>

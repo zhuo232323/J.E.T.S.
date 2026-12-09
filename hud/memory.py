@@ -2,7 +2,8 @@
 """本地“记忆文件夹”：缓存搜索页、本子详情和封面。
 
 只保存公开的展示信息，不保存账号、密码、cookies 或图片二进制以外的内容。
-所有写入都是原子替换；文件数量和体积都有上限，避免长期运行无限增长。
+所有写入都是原子替换；默认不设条数上限，改为按有效期自动清理失效记录
+（过期的搜索页/详情/封面、官网已下架的本子、目标目录已不存在的导入记录）。
 """
 import hashlib
 import json
@@ -15,12 +16,12 @@ from pathlib import Path
 
 LOG = logging.getLogger("jmhud.memory")
 
-# 设置页可调的上限；数值也用于后端校验，避免前端乱填。
+# 设置页可调的上限；0 表示「无上限」，数值也用于后端校验，避免前端乱填。
 LIMIT_RANGES = {
-    "max_albums": (100, 50000),
-    "max_searches": (20, 2000),
-    "max_covers": (100, 20000),
-    "max_failures": (100, 5000),
+    "max_albums": (0, 50000),
+    "max_searches": (0, 2000),
+    "max_covers": (0, 20000),
+    "max_failures": (0, 5000),
 }
 LIMIT_LABELS = {
     "max_albums": "车号记录",
@@ -28,6 +29,10 @@ LIMIT_LABELS = {
     "max_covers": "封面缓存",
     "max_failures": "导入失败记录",
 }
+
+# 自动清理：封面超过 90 天没人再看就删（需要时会重新抓）；导入失败记录留 30 天。
+COVER_TTL = 90 * 86400
+FAILURE_TTL = 30 * 86400
 
 
 class MemoryError(ValueError):
@@ -61,8 +66,8 @@ def _plain_tags(value):
 class MemoryStore:
     def __init__(self, root, settings_path, *, album_ttl=30 * 86400,
                  album_fresh_ttl=7 * 86400, search_ttl=6 * 3600,
-                 search_fresh_ttl=15 * 60, max_albums=5000, max_searches=200,
-                 max_covers=3000, max_failures=1000):
+                 search_fresh_ttl=15 * 60, max_albums=0, max_searches=0,
+                 max_covers=0, max_failures=0):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.covers_dir = self.root / "covers"
@@ -87,9 +92,10 @@ class MemoryStore:
         self._failures = self._load_map(self.failures_path)
         self._settings = self._load_settings()
         self._enabled = bool(self._settings.get("enabled", True))
+        self._prune_stats = None
         for name in LIMIT_RANGES:
             value = self._settings.get(name)
-            if isinstance(value, int) and value > 0:
+            if isinstance(value, int) and value >= 0:
                 setattr(self, name, value)
 
     # ---------- 设置
@@ -121,7 +127,7 @@ class MemoryStore:
 
     def set_limits(self, *, max_albums=None, max_searches=None,
                    max_covers=None, max_failures=None):
-        """调整各类缓存上限，立即裁剪超出的旧记录并持久化。"""
+        """调整各类缓存上限（0 表示无上限），立即裁剪超出的旧记录并持久化。"""
         values = {
             "max_albums": max_albums,
             "max_searches": max_searches,
@@ -138,7 +144,7 @@ class MemoryStore:
                 raise MemoryError("%s上限必须是整数" % LIMIT_LABELS[name]) from None
             low, high = LIMIT_RANGES[name]
             if not low <= number <= high:
-                raise MemoryError("%s上限需在 %d–%d 之间"
+                raise MemoryError("%s上限需在 %d–%d 之间（0 表示无上限）"
                                   % (LIMIT_LABELS[name], low, high))
             parsed[name] = number
         if not parsed:
@@ -188,6 +194,11 @@ class MemoryStore:
             "max_searches": self.max_searches,
             "max_covers": self.max_covers,
             "max_failures": self.max_failures,
+            "unlimited": {name: int(getattr(self, name)) <= 0
+                          for name in LIMIT_RANGES},
+            "cover_ttl_days": round(COVER_TTL / 86400.0, 1),
+            "failure_ttl_days": round(FAILURE_TTL / 86400.0, 1),
+            "auto_prune": dict(self._prune_stats) if self._prune_stats else None,
             "limit_ranges": {name: list(rng) for name, rng in LIMIT_RANGES.items()},
         }
 
@@ -251,13 +262,14 @@ class MemoryStore:
                 "fetched_at": now,
                 "payload": payload,
             })
-            try:
-                files = sorted(self.searches_dir.glob("*.json"),
-                               key=lambda p: p.stat().st_mtime, reverse=True)
-                for old in files[self.max_searches:]:
-                    old.unlink()
-            except OSError:
-                pass
+            if self.max_searches > 0:
+                try:
+                    files = sorted(self.searches_dir.glob("*.json"),
+                                   key=lambda p: p.stat().st_mtime, reverse=True)
+                    for old in files[self.max_searches:]:
+                        old.unlink()
+                except OSError:
+                    pass
 
     def remember_search(self, items):
         """把搜索结果里的公开字段记成“简略记录”，不覆盖已缓存的完整详情。"""
@@ -370,12 +382,16 @@ class MemoryStore:
             self._save_albums_locked()
 
     def _trim_albums_locked(self):
+        if self.max_albums <= 0:
+            return
         while len(self._albums) > self.max_albums:
             oldest = min(self._albums.values(),
                          key=lambda r: float(r.get("updated_at") or 0))
             self._albums.pop(oldest.get("id"), None)
 
     def _trim_search_files(self):
+        if self.max_searches <= 0:
+            return
         with self._lock:
             try:
                 files = sorted(self.searches_dir.glob("*.json"),
@@ -386,6 +402,8 @@ class MemoryStore:
                 pass
 
     def _trim_cover_files(self):
+        if self.max_covers <= 0:
+            return
         with self._lock:
             try:
                 files = sorted(self.covers_dir.glob("*.jpg"),
@@ -394,6 +412,120 @@ class MemoryStore:
                     old.unlink()
             except OSError:
                 pass
+
+    # ---------- 自动清理
+
+    def prune_expired(self, library_ids=None, verify=None, verify_limit=12):
+        """清掉已经失效的记录，并把设置了上限的类别裁回上限内。
+
+        清理范围：
+        - 搜索页缓存超过硬 TTL（默认 6 小时）；
+        - 详情记录超过 30 天没校验过（本地库里的车号保留，缺页检测还要用）；
+        - 封面超过 90 天没被访问；
+        - 导入记录指向的目录已不存在（被删除/改名）；
+        - 导入失败记录超过 30 天。
+
+        verify(album_id) 可选：返回 True 表示官网确认已下架，None 表示这次判断不了。
+        每次最多抽查 verify_limit 个最久没校验、且不在本地库里的详情，避免启动时打太多请求。
+        返回 {"at": 时间戳, "removed": {...}}，调用方可用于推送状态。
+        """
+        now = _now()
+        library = {str(x) for x in (library_ids or ())}
+        try:
+            verify_limit = max(0, int(verify_limit or 0))
+        except (TypeError, ValueError):
+            verify_limit = 0
+        removed = {"albums": 0, "searches": 0, "covers": 0,
+                   "failures": 0, "imported": 0, "gone": 0}
+        albums_dirty = failures_dirty = imported_dirty = False
+        with self._lock:
+            for album_id, record in list(self._albums.items()):
+                if album_id in library:
+                    continue
+                record = record if isinstance(record, dict) else {}
+                try:
+                    age = now - float(record.get("verified_at")
+                                      or record.get("updated_at") or 0)
+                except (TypeError, ValueError):
+                    age = self.album_ttl + 1
+                if age > self.album_ttl:
+                    self._albums.pop(album_id, None)
+                    removed["albums"] += 1
+                    albums_dirty = True
+            for album_id, record in list(self._failures.items()):
+                record = record if isinstance(record, dict) else {}
+                try:
+                    age = now - float(record.get("at") or 0)
+                except (TypeError, ValueError):
+                    age = FAILURE_TTL + 1
+                if age > FAILURE_TTL:
+                    self._failures.pop(album_id, None)
+                    removed["failures"] += 1
+                    failures_dirty = True
+            for album_id, record in list(self._imported.items()):
+                record = record if isinstance(record, dict) else {}
+                target = str(record.get("target") or "")
+                if target and not Path(target).exists():
+                    self._imported.pop(album_id, None)
+                    removed["imported"] += 1
+                    imported_dirty = True
+            if albums_dirty:
+                self._trim_albums_locked()
+                self._save_albums_locked()
+            if failures_dirty:
+                self._save_failures_locked()
+            if imported_dirty:
+                self._write_json(self.imported_path, self._imported)
+
+        for path in self.searches_dir.glob("*.json"):
+            try:
+                if now - path.stat().st_mtime > self.search_ttl:
+                    path.unlink()
+                    removed["searches"] += 1
+            except OSError:
+                continue
+        for path in self.covers_dir.glob("*.jpg"):
+            try:
+                if now - path.stat().st_mtime > COVER_TTL:
+                    path.unlink()
+                    removed["covers"] += 1
+            except OSError:
+                continue
+
+        gone_ids = []
+        if verify is not None and verify_limit > 0:
+            candidates = []
+            with self._lock:
+                for album_id, record in self._albums.items():
+                    if album_id in library or not isinstance(record, dict):
+                        continue
+                    if not record.get("complete"):
+                        continue
+                    try:
+                        age = now - float(record.get("verified_at")
+                                          or record.get("updated_at") or 0)
+                    except (TypeError, ValueError):
+                        age = 0
+                    if age > self.album_fresh_ttl:
+                        candidates.append((age, album_id))
+            candidates.sort(reverse=True)
+            for _, album_id in candidates[:verify_limit]:
+                try:
+                    gone = verify(album_id)
+                except Exception:  # noqa: BLE001
+                    gone = None
+                if gone:
+                    with self._lock:
+                        if self._albums.pop(album_id, None) is not None:
+                            self._save_albums_locked()
+                    removed["gone"] += 1
+                    gone_ids.append(album_id)
+
+        self._prune_stats = {"at": now, "removed": removed,
+                             "gone_ids": gone_ids}
+        if any(removed.values()):
+            LOG.info("记忆自动清理: %s", removed)
+        return dict(self._prune_stats)
 
     # ---------- 导入记录 / 失败记录
 
@@ -444,6 +576,8 @@ class MemoryStore:
             self._save_failures_locked()
 
     def _trim_failures_locked(self):
+        if self.max_failures <= 0:
+            return
         while len(self._failures) > self.max_failures:
             oldest = min(self._failures.values(),
                          key=lambda r: float(r.get("at") or 0))
@@ -496,13 +630,14 @@ class MemoryStore:
             try:
                 shutil.copyfile(source, tmp)
                 os.replace(tmp, target)
-                try:
-                    files = sorted(self.covers_dir.glob("*.jpg"),
-                                   key=lambda p: p.stat().st_mtime, reverse=True)
-                    for old in files[self.max_covers:]:
-                        old.unlink()
-                except OSError:
-                    pass
+                if self.max_covers > 0:
+                    try:
+                        files = sorted(self.covers_dir.glob("*.jpg"),
+                                       key=lambda p: p.stat().st_mtime, reverse=True)
+                        for old in files[self.max_covers:]:
+                            old.unlink()
+                    except OSError:
+                        pass
             except OSError as exc:
                 LOG.warning("保存记忆封面失败 album=%s: %s", album_id, exc)
             finally:

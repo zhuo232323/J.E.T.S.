@@ -827,6 +827,7 @@ class HudApp:
             LOG.exception("初始化记忆文件夹失败（搜索/详情/封面仍可正常使用）")
         self._memory_refresh_lock = threading.Lock()
         self._memory_refreshing = set()
+        self._prune_stop = threading.Event()
         self._enrich_lock = threading.Lock()
         self._enrich_running = False
         self.window = None
@@ -916,6 +917,9 @@ class HudApp:
         # 线路缓存过期时在后台重测，避免开局的请求全打在最慢/已失效的域名上。
         threading.Thread(target=self._auto_network_worker, daemon=True,
                          name="net-auto").start()
+        # 记忆默认无上限，靠后台定期清理失效记录（过期缓存、已下架本子、失效导入记录）。
+        threading.Thread(target=self._memory_prune_worker, daemon=True,
+                         name="memory-prune").start()
 
     # ---------- 配置 / 客户端
 
@@ -2899,8 +2903,11 @@ class HudApp:
             "imported": 0, "failures": 0, "recent_failures": [],
             "size": 0, "size_human": "0 B",
             "album_ttl_hours": 720.0, "search_ttl_hours": 6.0,
-            "max_albums": 5000, "max_searches": 200,
-            "max_covers": 3000, "max_failures": 1000,
+            "max_albums": 0, "max_searches": 0,
+            "max_covers": 0, "max_failures": 0,
+            "unlimited": {name: True for name in LIMIT_RANGES},
+            "cover_ttl_days": 90.0, "failure_ttl_days": 30.0,
+            "auto_prune": None,
             "limit_ranges": {name: list(rng) for name, rng in LIMIT_RANGES.items()},
         }
 
@@ -2941,6 +2948,48 @@ class HudApp:
         LOG.info("记忆文件夹已清空: %s", status.get("path"))
         self.events.push("memory", **status)
         return status
+
+    def prune_memory(self, verify_limit=12):
+        """清理失效记忆：过期缓存、官网已下架的本子、目标目录已不存在的导入记录。"""
+        if self.memory is None:
+            return None
+        try:
+            library_ids = list(self._library_album_ids().keys())
+        except Exception:  # noqa: BLE001
+            LOG.debug("清理记忆时读取本地库车号失败", exc_info=True)
+            library_ids = []
+        status = self.memory.prune_expired(
+            library_ids=library_ids, verify=self._memory_verify_gone,
+            verify_limit=verify_limit)
+        if any((status.get("removed") or {}).values()):
+            self.events.push("memory", **self.memory_status())
+        return status
+
+    def _memory_verify_gone(self, album_id):
+        """反查详情判断本子是否已被官网删除；网络错误返回 None（这次不删）。"""
+        try:
+            # 复用封面预览的轻量客户端：只试 1 次、单次 5 秒超时，
+            # 抽查十几条详情也不会把后台线程拖住。
+            self._cover_http().get_album_detail(str(album_id))
+        except Exception as exc:  # noqa: BLE001
+            if self._album_gone(exc):
+                return True
+            LOG.debug("核对详情记忆失败 id=%s: %s", album_id, exc)
+            return None
+        return False
+
+    def _memory_prune_worker(self):
+        """启动 25 秒后清理一次，之后每 30 分钟一次；退出时立即结束等待。"""
+        stop = self._prune_stop
+        if stop.wait(25):
+            return
+        while not stop.is_set():
+            try:
+                self.prune_memory()
+            except Exception:  # noqa: BLE001
+                LOG.exception("自动清理记忆失败")
+            if stop.wait(30 * 60):
+                return
 
     # ---------- 网络线路
 
@@ -4702,6 +4751,9 @@ class HudApp:
 
     def shutdown(self):
         """HUD 退出时停止定时调度、VPN（按 stop_on_exit）并恢复系统代理。"""
+        stop = getattr(self, "_prune_stop", None)
+        if stop is not None:
+            stop.set()
         schedule = getattr(self, "schedule", None)
         if schedule is not None:
             try:
