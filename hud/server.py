@@ -28,7 +28,7 @@ STATIC_TYPES = {
 GET_PATHS = frozenset({
     "/api/status", "/api/events", "/api/library", "/api/library/duplicates",
     "/api/library/tree-scan",
-    "/api/tags", "/api/download/queue", "/api/repair/scan", "/api/core",
+    "/api/tags", "/api/download/queue", "/api/download/failures", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
     "/api/comments", "/api/recommend",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
@@ -41,6 +41,7 @@ POST_PATHS = frozenset({
     "/api/album", "/api/comments", "/api/download", "/api/library/repair", "/api/repair/scan",
     "/api/repair/scan/cancel", "/api/core/check", "/api/core/update",
     "/api/download/queue", "/api/download/cancel", "/api/download/clear",
+    "/api/download/failures/clear",
     "/api/cancel", "/api/proxy/scan", "/api/proxy/apply", "/api/proxy/test",
     "/api/vpn/install", "/api/vpn/start", "/api/vpn/stop", "/api/vpn/sub",
     "/api/vpn/delays", "/api/vpn/select", "/api/vpn/mode", "/api/vpn/settings",
@@ -288,6 +289,8 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("q", ""), query.get("limit", 12)))
         if path == "/api/download/queue":
             return self._json({"ok": True, **app.queue_snapshot()})
+        if path == "/api/download/failures":
+            return self._json({"ok": True, **app.download_failures()})
         if path == "/api/repair/scan":
             return self._json({"ok": True, "scan": app.repair_scan_status()})
         if path == "/api/core":
@@ -422,6 +425,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, **result})
         if path == "/api/download/clear":
             return self._json({"ok": True, **app.clear_queue()})
+        if path == "/api/download/failures/clear":
+            return self._json({"ok": True, **app.clear_download_failures()})
         if path == "/api/cancel":
             return self._json({"ok": True, **app.cancel_download()})
         if path == "/api/proxy/scan":

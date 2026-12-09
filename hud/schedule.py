@@ -1664,6 +1664,23 @@ class ScheduleManager:
 
     # ---------- 下载 / 记账 ----------
 
+    def _note_download_failure(self, kind, jm_id, error):
+        """定时任务失败也记进「下载失败清单」，修复缺页时同样优先补。"""
+        if kind != "album":
+            return
+        try:
+            self.app.remember_download_failure(jm_id, error)
+        except Exception:  # noqa: BLE001
+            LOG.warning("记录定时任务下载失败失败 id=%s", jm_id, exc_info=True)
+
+    def _note_download_ok(self, kind, jm_id):
+        if kind != "album":
+            return
+        try:
+            self.app.forget_download_failure(jm_id)
+        except Exception:  # noqa: BLE001
+            LOG.warning("清除定时任务失败记录失败 id=%s", jm_id, exc_info=True)
+
     def _download(self, item, option, sched_task):
         kind, jm_id = item["kind"], item["id"]
         # 网络中断时 jmcomic 会先建好本子/章节目录再下第一张图，失败后留下空壳；
@@ -1684,6 +1701,7 @@ class ScheduleManager:
                 result = jmcomic.download_photo(jm_id, option, control=sched_task.control,
                                                 check_exception=False)
         except Exception as exc:  # noqa: BLE001
+            self._note_download_failure(kind, jm_id, "定时任务下载失败：%s" % exc)
             raise _Abort("下载 %s 失败：%s" % (item.get("token"), exc), banned=_is_ban(exc))
         finally:
             library_index.end_download()
@@ -1700,8 +1718,11 @@ class ScheduleManager:
             sched_task.failed += count
             sched_task.error = "部分图片失败：%s" % "；".join(
                 "%s: %s" % (key, str(value)[:60]) for key, value in list(failed.items())[:3])
+            self._note_download_failure(
+                kind, jm_id, "定时任务部分图片失败：%s" % list(failed)[:3])
             raise _Abort("下载 %s 有 %d 张图片失败，已停止本批" % (item.get("token"), count),
                          banned=False)
+        self._note_download_ok(kind, jm_id)
 
     def _mark_done(self, task_id, item):
         with self._lock:

@@ -86,6 +86,7 @@ from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
 from . import treefix as treefix_tool  # noqa: E402
+from .download_failures import DownloadFailureStore  # noqa: E402
 from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
 
 # 线路顺序由 hud/network.py 负责，别再让 jmcomic 在建客户端时同步拉域名列表。
@@ -820,6 +821,8 @@ class HudApp:
         self._cover_enabled = bool(_read_cover_settings().get("enabled", False))
         # 界面偏好（日志级别/库页封面开关）单独存 .hud/prefs.json，重启后继续生效。
         self.prefs = Prefs(STATE_DIR / "prefs.json")
+        # 下载失败记录：默认常开、无开关；「一键修复缺页」按它优先补这些本子。
+        self.failures = DownloadFailureStore(STATE_DIR / "download-failures.json")
         self._apply_saved_log_level()
         self._restore_network_mode()
         self._cover_cache = CoverCache(STATE_DIR, self._fetch_cover)
@@ -3438,6 +3441,90 @@ class HudApp:
         self.events.push("log", level="warning", text="已请求停止页数比对")
         return self.repair_scan_status()
 
+    # ---------- 下载失败记录（默认开启，无开关）
+
+    def _album_title_hint(self, album_id):
+        """从记忆库里拿标题，给失败清单显示用；拿不到就留空。"""
+        try:
+            if self.memory is not None:
+                snap = self.memory.albums_snapshot()
+                rec = snap.get(str(album_id)) or {}
+                return str(rec.get("title") or "")
+        except Exception:  # noqa: BLE001
+            LOG.debug("读取本子标题失败 id=%s", album_id, exc_info=True)
+        return ""
+
+    def _library_rel_of(self, album_id):
+        try:
+            return self._library_album_ids().get(str(album_id)) or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _download_failure_map(self):
+        try:
+            return {str(item["album_id"]): item for item in self.failures.all()}
+        except Exception:  # noqa: BLE001
+            LOG.warning("读取下载失败记录失败", exc_info=True)
+            return {}
+
+    def remember_download_failure(self, album_id, error="", *, title="", rel="", missing=0):
+        """记一笔下载失败；同一车号重复失败只累加次数与时间。"""
+        album_id = str(album_id or "").strip()
+        if not album_id.isdigit():
+            return None
+        try:
+            book = self.failures.remember(
+                album_id, title=title or self._album_title_hint(album_id),
+                rel=rel or self._library_rel_of(album_id),
+                error=error, missing=missing)
+        except Exception:  # noqa: BLE001
+            LOG.warning("记录下载失败失败 id=%s", album_id, exc_info=True)
+            return None
+        LOG.info("下载失败已记录 id=%s attempts=%s error=%s",
+                 album_id, book.get("attempts"), (error or "")[:120])
+        self.events.push("download_failure", ok=True, count=self.failures.count())
+        return book
+
+    def forget_download_failure(self, album_id):
+        """本子下完整/修完整后清掉记录，避免失败清单越积越多。"""
+        try:
+            removed = self.failures.forget(album_id)
+        except Exception:  # noqa: BLE001
+            LOG.warning("清除下载失败记录失败 id=%s", album_id, exc_info=True)
+            return False
+        if removed:
+            self.events.push("download_failure", ok=True, count=self.failures.count())
+        return removed
+
+    def download_failures(self):
+        """给界面的失败清单：补上 in_library/rel，方便按目录核对。"""
+        items = self.failures.all()
+        lib = self._library_album_ids()
+        for item in items:
+            rel = lib.get(str(item.get("album_id"))) or item.get("rel") or ""
+            item["rel"] = rel
+            item["in_library"] = str(item.get("album_id")) in lib
+        return {"items": items, "count": len(items)}
+
+    def clear_download_failures(self):
+        count = self.failures.clear()
+        LOG.info("清空下载失败记录 %d 条", count)
+        self.events.push("download_failure", ok=True, count=0)
+        return {"cleared": count, "count": 0}
+
+    def _prioritize_repair_needs(self, needs):
+        """给缺页清单标注「上次下载失败过」并排到最前，返回 (清单, 失败本数)。"""
+        failures = self._download_failure_map()
+        for row in needs:
+            rec = failures.get(str(row.get("id") or ""))
+            if not rec:
+                continue
+            row["failed_before"] = True
+            row["failed_at"] = rec.get("at")
+            row["last_error"] = rec.get("error") or ""
+        ordered = repair_tool.prioritize(needs, failures.keys())
+        return ordered, sum(1 for row in ordered if row.get("failed_before"))
+
     def _repair_scan_entries(self):
         """从本地库整理出「目录 + 车号 + 本地图片数」，按车号去重。"""
         entries, seen = [], set()
@@ -3536,9 +3623,14 @@ class HudApp:
                     needs.append({"rel": item["entry"]["rel"], "id": item["entry"]["id"],
                                   "local": item["entry"]["local"],
                                   "remote": item["remote"], "missing": item["gap"]})
-            needs.sort(key=lambda row: (-row["missing"], row["id"]))
+            ordered, failed_needs = self._prioritize_repair_needs(needs)
+            # 已经在库里、页数也够了的本子，历史失败记录可以清掉。
+            for item in results:
+                if not item.get("error") and item["gap"] <= 0:
+                    self.forget_download_failure(item["entry"]["id"])
             with self._repair_scan_lock:
-                scan["needs"] = needs
+                scan["needs"] = ordered
+                scan["failed"] = failed_needs
                 scan["errors"] = errors
                 scan["phase"] = "queue" if (scan["auto_queue"] and needs) else "done"
 
@@ -3636,6 +3728,8 @@ class HudApp:
                 task.write_log("info", "本子 %s：共 %d 页，缺 %d 页"
                                % (album_id, plan["total"], len(missing)))
                 if not missing:
+                    # 本地已经齐了：以前的失败记录可以清掉，不用再排到修复队首。
+                    self.forget_download_failure(album_id)
                     continue
 
                 def progress(done, total, failed_count, _rel=rel):
@@ -3652,6 +3746,13 @@ class HudApp:
                 failed += len(fails)
                 page_failed += len(fails)
                 task.failed += len(fails)
+                if fails:
+                    # 修完还缺：继续留在失败清单里，下次仍然优先补。
+                    self.remember_download_failure(
+                        album_id, "修复缺页仍有 %d 页失败" % len(fails),
+                        rel=rel, missing=len(fails))
+                else:
+                    self.forget_download_failure(album_id)
                 for item in fails[:3]:
                     task.write_log("error", "%s：%s" % (item["path"], item["error"]))
                 LOG.info("修复任务 %s 本子 %s：补回 %d 页，失败 %d 页",
@@ -3766,6 +3867,30 @@ class HudApp:
         self.events.push("queue", queue=self.queue_snapshot())
         return {"removed": len(removed), "queue": self.queue_snapshot()}
 
+    def _note_task_download_result(self, task, state, result, error_text):
+        """按任务结果维护失败清单：整单失败记全部车号，部分失败只记失败的本子。"""
+        albums = [str(album_id) for album_id in (getattr(task, "albums", None) or [])]
+        if state == "failed":
+            for album_id in albums:
+                self.remember_download_failure(album_id, error_text or "下载失败")
+            return
+        if state == "partial" and result is not None:
+            failed_map = getattr(result, "failed", None) or {}
+            by_id = {str(key): value for key, value in failed_map.items()}
+            stayed = set()
+            for album_id in albums:
+                if album_id in by_id:
+                    stayed.add(album_id)
+                    self.remember_download_failure(
+                        album_id, str(by_id.get(album_id) or "部分图片失败"))
+            for album_id in albums:
+                if album_id not in stayed:
+                    self.forget_download_failure(album_id)
+            return
+        if state == "success":
+            for album_id in albums:
+                self.forget_download_failure(album_id)
+
     def _download_worker(self, task):
         token = set_request_id("dl-" + task.id[-6:])
         LOG.info("下载任务 %s 开始: %s", task.id, " ".join(task.ids))
@@ -3827,6 +3952,11 @@ class HudApp:
             task.failed_albums = len(result.failed)
             error_text = "；".join("%s: %s" % (k, str(v)[:80])
                                    for k, v in list(result.failed.items())[:3])
+        # 记录失败任务：下次「一键修复缺页」优先补这些本子；下完整的顺手清掉旧记录。
+        try:
+            self._note_task_download_result(task, state, result, error_text)
+        except Exception:  # noqa: BLE001
+            LOG.warning("更新下载失败记录失败 task=%s", task.id, exc_info=True)
         # 先记“上一批结束时间”，再释放任务槽，避免调度器在两步之间抢跑。
         task.error = error_text or ""
         try:

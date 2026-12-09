@@ -6,6 +6,30 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.5.0] - 2026-12-09
+
+### Summary
+
+下载失败会被自动记录（默认开启，无开关）：整单失败记全部车号，部分失败只记失败的本子，
+下完整后自动清除。「一键修复缺页」比对完成后，这些本子排在最前，库里也会提示「上次下载失败 N 本，
+修复缺页时优先补」；定时任务的失败同样记入。
+
+### Added
+
+- `hud/download_failures.py`：失败记录存储（`.hud/download-failures.json`，保留 90 天、最多 500 条，
+  同一车号重复失败只累加次数，记录标题/目录/错误/缺页数）。
+- `hud/core.py`：`remember_download_failure()` / `forget_download_failure()` / `download_failures()`；
+  下载任务结束（failed/partial/success）按结果维护清单；修复完成清记录，仍有失败则保留。
+- `hud/repair.py`：`prioritize(needs, failure_ids)`，失败过的本子优先、其余按缺页数降序。
+- 接口：`GET /api/download/failures`、`POST /api/download/failures/clear`。
+- 库页修复条：`#repairFailureHint` 显示「上次下载失败 N 本，修复缺页时优先补」。
+
+### Tests
+
+- `tests/manual/test_download_failures.py`：记录/过期/上限/累加/清除、排序、任务结果维护、扫描标记。
+- `tests/manual/test_download_failures_ui.py`：提示与事件接线。
+- `tests/manual/test_routes_method.py`：新增两个接口的 200/405 校验。
+
 ## [2.4.0] - 2026-12-09
 
 ### Summary

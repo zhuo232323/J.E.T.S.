@@ -1283,8 +1283,7 @@ async function refreshQueue() {
 /* ---------------------------------------------------------------- 一键修复 */
 
 function repairScanText(scan) {
-  if (!scan) return '按车号并查详情，把页数不够的本子排进修复队列';
-  if (scan.error) return '比对失败：' + scan.error;
+  if (!scan) return '按车号并查详情，把页数不够的本子排进修复队列';  if (scan.error) return '比对失败：' + scan.error;
   if (scan.running) {
     const parts = [];
     if (scan.phase === 'collect') {
@@ -1301,6 +1300,7 @@ function repairScanText(scan) {
     return '按车号并查详情，把页数不够的本子排进修复队列';
   }
   const bits = ['比对完成：' + (scan.total || 0) + ' 本，缺页 ' + (scan.needs || []).length + ' 本'];
+  if (scan.failed) bits.push(scan.failed + ' 本上次下载失败，已优先补');
   if (scan.queued) bits.push('已排 ' + scan.queued + ' 个修复任务');
   return bits.join(' · ');
 }
@@ -1325,6 +1325,7 @@ function renderRepairScan(scan) {
       toast('比对失败：' + scan.error, 'err');
     } else if (needs) {
       toast('比对完成：' + needs + ' 本缺页' +
+        (scan.failed ? '（' + scan.failed + ' 本上次下载失败，已优先）' : '') +
         (scan.queued ? '，已排 ' + scan.queued + ' 个修复任务' : ''), 'ok');
       refreshQueue();
     } else {
@@ -1333,7 +1334,25 @@ function renderRepairScan(scan) {
   }
 }
 
+function renderFailureHint(count) {
+  const node = $('#repairFailureHint');
+  state.downloadFailureCount = Math.max(0, Number(count) || 0);
+  if (!node) return;
+  node.hidden = !state.downloadFailureCount;
+  node.textContent = state.downloadFailureCount
+    ? '上次下载失败 ' + state.downloadFailureCount + ' 本，修复缺页时优先补'
+    : '';
+}
+
+async function refreshDownloadFailures() {
+  try {
+    const result = await api('/api/download/failures');
+    renderFailureHint(result.count || 0);
+  } catch (e) { /* 老版本后端没有这个接口，静默 */ }
+}
+
 async function refreshRepairScan() {
+  refreshDownloadFailures();
   try {
     const result = await api('/api/repair/scan');
     if (result.scan) renderRepairScan(result.scan);
@@ -4545,6 +4564,9 @@ function handleEvent(event) {
       break;
     case 'repair_scan':
       if (event.scan) renderRepairScan(event.scan);
+      break;
+    case 'download_failure':
+      renderFailureHint(event.count || 0);
       break;
     case 'core':
       if (event.action === 'progress') {

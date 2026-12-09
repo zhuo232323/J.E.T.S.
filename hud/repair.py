@@ -276,6 +276,21 @@ def _align_chapter_dir(parent, live_name):
     return live_name
 
 
+def prioritize(needs, failure_ids):
+    """一键修复的排序：上次下载失败过的本子优先，其次按缺页数从多到少。
+
+    needs 是 [{"rel", "id", "local", "remote", "missing"}]；
+    只返回新列表，不修改原对象。
+    """
+    failed = {str(value) for value in (failure_ids or ())}
+    return sorted(
+        needs,
+        key=lambda row: (0 if str(row.get("id") or "") in failed else 1,
+                         -int(row.get("missing") or 0),
+                         str(row.get("id") or "")),
+    )
+
+
 def plan(album, option, album_dir, client=None):
     """列出这个本子里「本地没有」的页面。
 
