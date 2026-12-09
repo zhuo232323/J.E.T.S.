@@ -29,7 +29,7 @@ GET_PATHS = frozenset({
     "/api/status", "/api/events", "/api/library", "/api/library/duplicates",
     "/api/tags", "/api/download/queue", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
-    "/api/comments",
+    "/api/comments", "/api/recommend",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
     "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
@@ -260,6 +260,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._cover_missing(str(e))
             return self._file(target, "image/jpeg", cache=True)
+        if path == "/api/recommend":
+            refresh = str(query.get("refresh") or "").strip().lower() \
+                in ("1", "true", "yes")
+            try:
+                data = app.recommend(force=refresh, limit=query.get("limit") or 36)
+            except Exception as exc:  # noqa: BLE001 - 推荐失败不能让整页 500
+                self.logger.warning("推荐生成失败: %s", exc)
+                return self._error("推荐生成失败：%s" % exc, 500)
+            return self._json(data)
         if path == "/api/comments":
             return self._json({"ok": True, "data": app.album_comments(
                 query.get("id", ""), query.get("page", 1))})

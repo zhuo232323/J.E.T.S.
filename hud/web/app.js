@@ -25,6 +25,11 @@ const state = {
   libraryLoadSeq: 0,
   detailRel: null,
   detailRequestSeq: 0,
+  /* 推荐页：结果、请求代次、是否展开「推荐依据」。 */
+  recommend: null,
+  recommendSeq: 0,
+  recommendBusy: false,
+  recProfileOpen: false,
   promptBusy: false,
   promptSeq: 0,
   libFilter: { q: '', tags: [], sort: 'time', order: 'desc', tagsOpen: false },
@@ -216,6 +221,7 @@ function switchTab(name) {
   $$('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === target));
   $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + target));
   if (target === 'library') enterLibrary();
+  if (target === 'recommend') loadRecommend(false);
   if (target === 'download') { refreshQueue(); loadSchedule(true); }
   if (target === 'settings') switchSettingsGroup(state.settingsGroup);
   if (target === 'proxy') { refreshProxyStatus(); refreshVpn(true); }
@@ -775,12 +781,12 @@ function markCoverFailed(id) {
   if (id) state.coverFail.set(String(id), Date.now());
 }
 
-function observeCovers() {
+function observeCovers(scope = '#searchResults') {
   if (state.coverObserver) {
     state.coverObserver.disconnect();
     state.coverObserver = null;
   }
-  const images = $$('#searchResults .cover img[data-src]');
+  const images = $$(scope + ' .cover img[data-src]');
   if (!images.length) return;
   if (!('IntersectionObserver' in window)) {
     images.forEach(loadCover);
@@ -1862,6 +1868,120 @@ function renderLibrary(baseDir) {
       '<div class="hover">' + actions + '</div></div>';
   }).join('');
   updateLibrarySelection();
+}
+
+/* ---------------------------------------------------------------- 推荐 */
+
+/* 推荐卡片沿用库卡片的 .album 结构，封面走 /api/cover 而不是本地缩略图。 */
+function recommendCardHtml(item) {
+  const id = String(item.id || '');
+  const title = item.title || ('JM' + id);
+  const badges = ['<span class="badge id">JM' + esc(id) + '</span>'];
+  if (item.category) badges.push('<span class="badge dim">' + esc(item.category) + '</span>');
+  (item.tags || []).slice(0, 3).forEach((tag) => {
+    badges.push('<span class="badge tag">' + esc(tag) + '</span>');
+  });
+  const cover = coverFailedRecently(id)
+    ? '<div class="cover"></div>'
+    : '<div class="cover"><img loading="lazy" data-src="/api/cover?id=' +
+      enc(id) + '&w=360" alt=""></div>';
+  return '<div class="album rec" data-aid="' + esc(id) + '">' + cover +
+    '<div class="info"><div class="name">' + esc(title) + '</div>' +
+    '<div class="sub">' + esc(item.author || '未知作者') + '</div>' +
+    '<div class="badges">' + badges.join('') + '</div>' +
+    (item.reason ? '<div class="reason" title="推荐理由">' + esc(item.reason) + '</div>' : '') +
+    '</div>' +
+    '<div class="hover"><button class="mini" data-act="detail">详情</button>' +
+    '<button class="mini accent" data-act="download">下载</button></div></div>';
+}
+
+function renderRecommendProfile(profile, data) {
+  const box = $('#recProfile');
+  if (!box) return;
+  box.hidden = !state.recProfileOpen;
+  if (box.hidden) return;
+  const chips = [];
+  (profile.tags || []).forEach((row) => chips.push(
+    '<span class="rec-chip tag" title="本地库 ' + esc(row.count || 0) + ' 本">' +
+    esc(row.name) + '</span>'));
+  (profile.authors || []).forEach((row) => chips.push(
+    '<span class="rec-chip author" title="本地库 ' + esc(row.count || 0) + ' 本">作者：' +
+    esc(row.name) + '</span>'));
+  (profile.works || []).forEach((row) => chips.push(
+    '<span class="rec-chip work">系列：' + esc(row.name) + '</span>'));
+  (profile.categories || []).forEach((row) => chips.push(
+    '<span class="rec-chip cat">' + esc(row.name) + '</span>'));
+  const head = '画像来自本地库 ' + (profile.tagged || 0) + ' 个有 TAG 的本子（已入库 ' +
+    (profile.library_total || 0) + ' 个）';
+  box.innerHTML = '<div class="rec-profile-head">' + esc(head) + '</div>' +
+    (chips.length ? '<div class="rec-chips">' + chips.join('') + '</div>' : '') +
+    (data && data.errors && data.errors.length
+      ? '<div class="meta">部分来源失败：' + esc(data.errors.join('；')) + '</div>' : '');
+}
+
+function renderRecommend() {
+  const data = state.recommend;
+  const grid = $('#recGrid');
+  const empty = $('#recEmpty');
+  const meta = $('#recMeta');
+  if (!data) {
+    grid.innerHTML = '';
+    empty.hidden = true;
+    return;
+  }
+  const profile = data.profile || {};
+  renderRecommendProfile(profile, data);
+  if (data.need_tags) {
+    grid.innerHTML = '';
+    empty.hidden = false;
+    empty.textContent = '本地库里还没有可用的 TAG/作者信息。先到「库」页点「补 TAG」，' +
+      '或打开几个本子的详情，再来推荐。';
+    meta.textContent = '已入库 ' + (profile.library_total || 0) + ' 个，可用画像 0 个';
+    return;
+  }
+  const items = data.items || [];
+  empty.hidden = items.length > 0;
+  if (!items.length) {
+    grid.innerHTML = '';
+    empty.textContent = '这次没找到合适的新本子。过会儿点「换一批」，或先给库里补一些 TAG。';
+    meta.textContent = '没有推荐结果';
+    return;
+  }
+  const parts = ['已为你挑出 ' + items.length + ' 本'];
+  if (profile.tags && profile.tags.length) parts.push('依据 ' + profile.tags.length + ' 个 TAG');
+  if (profile.authors && profile.authors.length) parts.push(profile.authors.length + ' 位作者');
+  if (data.cached) parts.push('缓存结果');
+  if (data.offline) parts.push('离线兜底');
+  meta.textContent = parts.join(' · ');
+  grid.innerHTML = items.map(recommendCardHtml).join('');
+  observeCovers('#recGrid');
+}
+
+async function loadRecommend(force) {
+  if (state.recommendBusy) return;
+  state.recommendBusy = true;
+  if (!state.recommend) $('#recMeta').textContent = '正在按本地库画像搜索…';
+  const seq = ++state.recommendSeq;
+  try {
+    const result = await api('/api/recommend' + (force ? '?refresh=1' : ''));
+    if (seq !== state.recommendSeq) return;
+    if (result && result.ok === false) throw new Error(result.error || '推荐失败');
+    state.recommend = result;
+    renderRecommend();
+  } catch (e) {
+    if (seq !== state.recommendSeq) return;
+    if (!state.recommend) {
+      $('#recGrid').innerHTML = '';
+      const empty = $('#recEmpty');
+      empty.hidden = false;
+      empty.textContent = '推荐加载失败：' + e.message;
+      $('#recMeta').textContent = '加载失败';
+    } else {
+      toast('推荐刷新失败：' + e.message, 'err');
+    }
+  } finally {
+    if (seq === state.recommendSeq) state.recommendBusy = false;
+  }
 }
 
 /* 第一次进库时如果一条 TAG 都没有，自动在后台补一次，省得用户面对空面板。 */
@@ -4691,6 +4811,36 @@ function bindUI() {
     if (button.dataset.act === 'detail') showLibraryDetail(rel);
     if (button.dataset.act === 'open') api('/api/open', { rel }).catch((e) => toast(e.message, 'err'));
     if (button.dataset.act === 'export') showExport(rel);
+  });
+
+  /* 推荐页：卡片沿用 .album 结构，点卡片看详情，封面/下载按钮各自行动。 */
+  $('#recGrid').addEventListener('load', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    img.classList.add('loaded');
+    const box = img.closest('.cover');
+    if (box) box.classList.remove('missing');
+  }, true);
+  $('#recGrid').addEventListener('error', (event) => {
+    const img = event.target;
+    if (!img.matches || !img.matches('.cover img')) return;
+    const box = img.closest('.cover');
+    if (box) box.classList.add('missing');
+    const card = img.closest('.album');
+    if (card) markCoverFailed(card.dataset.aid);
+  }, true);
+  $('#recGrid').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-act]');
+    const card = event.target.closest('.album');
+    if (!card) return;
+    if (!button) { showAlbumDetail(card.dataset.aid); return; }
+    if (button.dataset.act === 'detail') showAlbumDetail(card.dataset.aid);
+    if (button.dataset.act === 'download') downloadAlbum(card.dataset.aid);
+  });
+  $('#btnRecRefresh').addEventListener('click', () => loadRecommend(true));
+  $('#btnRecProfile').addEventListener('click', () => {
+    state.recProfileOpen = !state.recProfileOpen;
+    if (state.recommend) renderRecommend();
   });
 
   /* 库详情弹窗：作者 / TAG / 阅读 / 打开目录 / 联网补全，全部事件委托。 */

@@ -32,6 +32,7 @@
 
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="search">搜索</button>
+    <button class="tab" data-tab="recommend">推荐</button>
     <button class="tab" data-tab="library">库</button>
     <button class="tab" data-tab="download">下载</button>
     <button class="tab" data-tab="proxy">代理</button>
@@ -80,6 +81,23 @@
       </div>
       <div class="list" id="searchResults"></div>
       <div class="pager" id="pager"></div>
+    </section>
+
+    <!-- 推荐 -->
+    <section class="panel" id="tab-recommend">
+      <div class="row-head">
+        <div>
+          <div class="section-title">为你推荐</div>
+          <div class="meta" id="recMeta">按本地库的 TAG、作者、系列综合推荐；首次进入需要联网。</div>
+        </div>
+        <div class="row-actions">
+          <button class="btn ghost" id="btnRecProfile" title="查看/收起本次使用的画像">推荐依据</button>
+          <button class="btn primary" id="btnRecRefresh">换一批</button>
+        </div>
+      </div>
+      <div class="rec-profile" id="recProfile" hidden></div>
+      <div class="grid" id="recGrid"></div>
+      <div class="empty" id="recEmpty" hidden></div>
     </section>
 
     <!-- 本地库 -->

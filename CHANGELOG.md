@@ -6,6 +6,34 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.0] - 2026-12-09
+
+### Summary
+
+新增「推荐」页：用本地库里已有本子的 TAG、作者、系列算出口味画像，去站内搜同 TAG、同作者的本子，
+打分、去重、排除已入库之后给出推荐；站内全部失败时退到记忆里「看过但没入库」的本子。首次进入需要联网，
+结果缓存 30 分钟，「换一批」会重新取候选。
+
+### Added
+
+- `hud\recommend.py`：纯计算模块（画像 `build_profile`、打分 `rank`、离线兜底 `rank_local`、
+  分类摘要 `summarize_categories`）；高频 TAG 降权，库里几乎人手一个的 TAG（同人/汉化/中文…）
+  只给 0.25 倍分，同一作者最多 3 本，避免一个作者霸屏。
+- `hud\core.py`：`HudApp.recommend()`（画像 → 前 4 个 TAG + 前 2 位作者各取一页 → 打分排序，
+  结果缓存 30 分钟）；搜索复用封面用的轻客户端（单次 5 秒超时），候选页在 1~3 页之间随机，
+  「换一批」能换到不同本子。
+- `hud\server.py`：`GET /api/recommend`（`refresh=1` 跳过缓存，`limit` 限制 6~120）。
+- `hud\web\index.html` / `app.js` / `style.css`：顶栏新增「推荐」页签（`#tab-recommend`），
+  卡片沿用库卡片样式（`.album`），封面走 `/api/cover?w=360` 懒加载，可展开「推荐依据」查看画像，
+  点卡片看详情、封面按钮直接下载；画像不足时提示先补 TAG。
+- 测试：`test_recommend.py`（画像/打分/作者多样性/离线兜底）、`test_recommend_core.py`
+  （主链路 + 缓存 + 离线）、`test_recommend_route.py`、`test_recommend_ui.js`；
+  `test_tabs_ui.js` 同步为 6 个页签。
+
+### Fixed
+
+- 移动端 API 的搜索结果不带 `tags` 字段，按搜索词把 TAG 补进候选，避免这些候选打分为 0 被全部丢掉。
+
 ## [2.2.3] - 2026-12-09
 
 ### Summary

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import platform
+import random
 import re
 import shutil
 import socket
@@ -79,6 +80,7 @@ from .checkin import CheckinError, CheckinManager  # noqa: E402
 from .webcheckin import WebCheckin  # noqa: E402
 from .memory import LIMIT_RANGES, MemoryError, MemoryStore  # noqa: E402
 from . import library as library_index  # noqa: E402
+from . import recommend as recommend_book  # noqa: E402
 from . import core_update as core_update_tool  # noqa: E402
 from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
@@ -805,6 +807,9 @@ class HudApp:
         self._cover_client_mtime = 0
         # 大图预览要原尺寸封面，单独一把锁，避免和缩略图互相阻塞。
         self._cover_orig_lock = threading.Lock()
+        # 推荐结果在内存里放 30 分钟：画像和候选都从记忆/站内来，没必要每次点开都重算。
+        self._recommend_lock = threading.RLock()
+        self._recommend_cache = None
         # 发评论必须走网页端客户端，和上面取封面/详情用的 API 客户端分开建。
         self._comment_lock = threading.RLock()
         self._comment_client = None
@@ -1509,6 +1514,135 @@ class HudApp:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("写入本子记忆失败 id=%s: %s", album_id, exc)
         return self._annotate_library_album(data)
+
+    # ---------- 推荐
+
+    def _recommend_http(self):
+        # 推荐是锦上添花，复用封面用的轻客户端：只试 1 次、超时 5 秒，
+        # 不能像主客户端那样跨域名重试，把请求线程占上几十秒。
+        return self._cover_http()
+
+    def _recommend_profile(self):
+        """用「已入库 + 记忆里有 TAG」的本子算画像。"""
+        mapping = self._library_album_ids()
+        albums = []
+        if self.memory is not None:
+            try:
+                snapshot = self.memory.albums_snapshot()
+            except Exception as exc:  # noqa: BLE001 - 记忆坏了不能拖垮推荐
+                LOG.warning("读取记忆失败，推荐画像按空处理: %s", exc)
+                snapshot = {}
+            for album_id, meta in (snapshot or {}).items():
+                if str(album_id) not in mapping or not isinstance(meta, dict):
+                    continue
+                if not (meta.get("tags") or meta.get("author") or meta.get("works")):
+                    continue
+                albums.append(meta)
+        profile = recommend_book.build_profile(albums)
+        profile["library_total"] = len(mapping)
+        profile["tagged"] = len(albums)
+        return profile, mapping
+
+    @staticmethod
+    def _recommend_item(album_id, info):
+        info = info or {}
+        # api 版字段是 category/category_sub，值可能是 dict 也可能是字符串；
+        # html 版只给 name/tags，所以这里全部按缺省处理。
+        category = info.get("category") or {}
+        sub = info.get("category_sub") or info.get("sub_category") or {}
+
+        def _title(value):
+            if isinstance(value, dict):
+                return str(value.get("title") or "")
+            return str(value or "")
+
+        return {
+            "id": str(album_id),
+            "title": str(info.get("name") or ""),
+            "author": str(info.get("author") or ""),
+            "tags": recommend_book._clean_list(info.get("tags")),
+            "category": _title(category),
+            "sub_category": _title(sub),
+        }
+
+    def _recommend_fetch(self, profile):
+        """按画像取候选：前 4 个 TAG + 前 2 个作者，各取一页。"""
+        client = self._recommend_http()
+        groups, errors = [], []
+        plan = [("tag", row["name"]) for row in (profile.get("tags") or [])[:4]]
+        plan += [("author", row["name"]) for row in (profile.get("authors") or [])[:2]]
+        for kind, value in plan:
+            try:
+                # 每次换一批随机翻一页（前 3 页），否则缓存失效后还是同一批结果。
+                page_no = random.randint(1, 3)
+                page_obj = jmsearch.fetch_search_page(
+                    client, kind, value, page_no, "mr", "a", "0", None)
+                items = []
+                for album_id, info in (page_obj.content or []):
+                    item = self._recommend_item(album_id, info)
+                    # 移动端 API 的搜索结果不带 tags 字段：按搜索词补进去，
+                    # 否则这些候选打分为 0，会被 rank 全部丢掉。
+                    if kind == "tag" and value not in item["tags"]:
+                        item["tags"] = [value] + item["tags"][:3]
+                    if kind == "author" and not item["author"]:
+                        item["author"] = value
+                    items.append(item)
+                groups.append({"kind": kind, "value": value, "items": items})
+            except Exception as exc:  # noqa: BLE001 - 单个来源失败就跳过
+                label = "TAG" if kind == "tag" else "作者"
+                errors.append("%s「%s」：%s" % (label, value, exc))
+                LOG.warning("推荐取候选失败 %s=%r: %s", kind, value, exc)
+        return groups, errors
+
+    def recommend(self, force=False, limit=36):
+        try:
+            limit = max(6, min(int(limit or 36), 120))
+        except (TypeError, ValueError):
+            limit = 36
+        profile, mapping = self._recommend_profile()
+        if not profile.get("tags") and not profile.get("authors"):
+            LOG.info("推荐跳过：本地库还没有可用的 TAG/作者画像（入库 %d）",
+                     len(mapping))
+            return {"ok": True, "need_tags": True, "profile": profile,
+                    "items": [], "errors": [], "cached": False}
+        signature = hashlib_key(repr((sorted(mapping), profile.get("tags"),
+                                      profile.get("authors"))))
+        now = time.time()
+        with self._recommend_lock:
+            cache = self._recommend_cache
+            if not force and cache and cache.get("signature") == signature \
+                    and now - cache.get("at", 0) < 1800:
+                data = dict(cache["data"])
+                data["cached"] = True
+                return data
+        groups, errors = self._recommend_fetch(profile)
+        items = recommend_book.rank(profile, groups, list(mapping), limit=limit)
+        offline = False
+        if not items:
+            # 站内全失败或候选都被排除了：退到记忆里「看过但没入库」的本子。
+            offline = True
+            albums = []
+            if self.memory is not None:
+                try:
+                    albums = [meta for meta in self.memory.albums_snapshot().values()
+                              if isinstance(meta, dict)]
+                except Exception:  # noqa: BLE001
+                    albums = []
+            items = recommend_book.rank_local(profile, albums, list(mapping),
+                                              limit=limit)
+        profile["categories"] = recommend_book.summarize_categories(items)
+        data = {"ok": True, "need_tags": False, "offline": offline,
+                "online": bool(groups), "profile": profile, "items": items,
+                "errors": errors[:3], "at": now, "cached": False}
+        if not offline and items:
+            with self._recommend_lock:
+                self._recommend_cache = {"signature": signature, "at": now,
+                                         "data": data}
+        LOG.info("推荐完成 画像TAG=%d 作者=%d 候选=%d 输出=%d 离线=%s 失败=%d",
+                 len(profile.get("tags") or []), len(profile.get("authors") or []),
+                 sum(len(group["items"]) for group in groups), len(items),
+                 offline, len(errors))
+        return data
 
     # ---------- 评论
 
