@@ -3731,6 +3731,16 @@ class HudApp:
         task.write_log("info", "开始下载 %s" % " ".join(task.ids))
         error = None
         result = None
+        # 记录下载前的目录：任务失败/取消时，把 jmcomic 提前建好、一张图都没写进去的
+        # 空目录收掉，避免库里多出 0 页的空壳。
+        base_dir = None
+        dirs_before = None
+        try:
+            base_dir = Path(self.option().dir_rule.base_dir)
+            dirs_before = library_index.dir_snapshot(base_dir)
+        except Exception:  # noqa: BLE001
+            LOG.debug("下载前记录目录失败，跳过空目录清理", exc_info=True)
+        library_index.begin_download()
         try:
             option = self.option()
             if task.albums and _read_naming_settings()["append_id"]:
@@ -3750,6 +3760,17 @@ class HudApp:
             error = e
             LOG.exception("下载任务 %s 失败", task.id)
             task.write_log("error", "%s: %s" % (type(e).__name__, e))
+        finally:
+            library_index.end_download()
+
+        if base_dir is not None and dirs_before is not None:
+            try:
+                removed = library_index.prune_new_empty_dirs(base_dir, dirs_before)
+                if removed:
+                    LOG.info("下载任务 %s 清理空目录 %d 个", task.id, removed)
+                    task.write_log("info", "清理下载中断留下的空目录 %d 个" % removed)
+            except Exception:  # noqa: BLE001
+                LOG.warning("清理下载空目录失败", exc_info=True)
 
         task.finished = time.time()
         state = "success"

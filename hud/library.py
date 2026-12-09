@@ -7,8 +7,11 @@
 """
 import os
 import re
+import threading
 import time
 import unicodedata
+
+from pathlib import Path
 
 from . import tags as tagbook
 
@@ -354,3 +357,81 @@ def stats(items):
         "untagged": len(items) - tagged,
         "with_id": with_id,
     }
+
+
+def _has_any_file(path):
+    """目录（含子目录）里是否有任何文件；读不了就当有，避免误删。"""
+    try:
+        for _root, _dirs, files in os.walk(path):
+            if files:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_DOWNLOADS = 0
+
+
+def begin_download():
+    """标记有下载任务在跑（手动/定时都算）。"""
+    global _ACTIVE_DOWNLOADS
+    with _ACTIVE_LOCK:
+        _ACTIVE_DOWNLOADS += 1
+
+
+def end_download():
+    global _ACTIVE_DOWNLOADS
+    with _ACTIVE_LOCK:
+        _ACTIVE_DOWNLOADS = max(0, _ACTIVE_DOWNLOADS - 1)
+
+
+def active_downloads():
+    with _ACTIVE_LOCK:
+        return _ACTIVE_DOWNLOADS
+
+
+def dir_snapshot(base):
+    """下载前记下 base 下已有的目录，事后只清理本次新建的空壳。"""
+    base = Path(base)
+    try:
+        if not base.exists():
+            return set()
+        return {os.path.normcase(str(row)) for row in base.rglob("*") if row.is_dir()}
+    except OSError:
+        return set()
+
+
+def prune_new_empty_dirs(base, before):
+    """删掉本次任务新建、且里面一个文件都没有的目录，返回删掉的个数。
+
+    网络中断时 jmcomic 在下载第一张图之前就建好本子/章节目录
+    （`download_by_photo_detail` 先调 `decide_image_save_dir(ensure_exists=True)`），
+    任务失败后这些目录就是空壳。只动「快照之后新出现、且没有任何文件」的目录，
+    用户原有的空目录、手动放进去的文件都不会被碰；自底向上删，父目录空了也会收掉。
+
+    还有任务在跑时直接跳过：并发下载的任务刚建好的目录可能暂时是空的，
+    删掉会让对方写图失败。
+    """
+    if active_downloads() > 0:
+        return 0
+    base = Path(base)
+    try:
+        if not base.exists():
+            return 0
+        after = [row for row in base.rglob("*") if row.is_dir()]
+    except OSError:
+        return 0
+    removed = 0
+    for path in sorted(after, key=lambda row: len(row.parts), reverse=True):
+        if os.path.normcase(str(path)) in before:
+            continue
+        if not path.exists() or _has_any_file(path):
+            continue
+        try:
+            path.rmdir()
+        except OSError:
+            continue
+        removed += 1
+    return removed

@@ -1666,6 +1666,16 @@ class ScheduleManager:
 
     def _download(self, item, option, sched_task):
         kind, jm_id = item["kind"], item["id"]
+        # 网络中断时 jmcomic 会先建好本子/章节目录再下第一张图，失败后留下空壳；
+        # 这里按「下载前快照」只清本次新建、且递归没有文件的目录。
+        base_dir = None
+        dirs_before = None
+        try:
+            base_dir = option.dir_rule.base_dir
+            dirs_before = library_index.dir_snapshot(base_dir)
+        except Exception:  # noqa: BLE001
+            base_dir = None
+        library_index.begin_download()
         try:
             if kind == "album":
                 result = jmcomic.download_album(jm_id, option, control=sched_task.control,
@@ -1675,6 +1685,15 @@ class ScheduleManager:
                                                 check_exception=False)
         except Exception as exc:  # noqa: BLE001
             raise _Abort("下载 %s 失败：%s" % (item.get("token"), exc), banned=_is_ban(exc))
+        finally:
+            library_index.end_download()
+            if base_dir is not None and dirs_before is not None:
+                try:
+                    removed = library_index.prune_new_empty_dirs(base_dir, dirs_before)
+                    if removed:
+                        LOG.info("定时任务 %s 清理空目录 %d 个", item.get("token"), removed)
+                except Exception:  # noqa: BLE001
+                    LOG.warning("定时任务清理下载空目录失败", exc_info=True)
         failed = getattr(result, "failed", None)
         if failed:
             count = len(failed)

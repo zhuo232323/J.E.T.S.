@@ -6,6 +6,37 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.4] - 2026-12-09
+
+### Summary
+
+下载任务被网络中断后，库里不再留下空的「0 页」目录：jmcomic 在下载第一张图之前
+就先把本子目录和章节目录建好（`decide_image_save_dir(ensure_exists=True)`），
+请求超时/断线后这些目录里一个文件都没有。现在任务开始前给下载目录拍快照，
+任务结束（成功、失败、取消都算）后只删除「本次新建、且递归没有任何文件」的目录；
+原有空目录、新目录里落了任意文件、以及并发任务正在写的目录都不会被删。
+
+### Changed
+
+- `hud\library.py`：新增 `dir_snapshot(base)`、`prune_new_empty_dirs(base, before)`、
+  `begin_download()` / `end_download()` / `active_downloads()`；删除自底向上进行，
+  父目录空了也会一并收掉。
+- `hud\core.py` 的 `_download_worker()`：下载前记录 `option.dir_rule.base_dir` 的目录快照，
+  任务结束后调用清理；清理掉的数量写进任务日志。
+- `hud\schedule.py` 的 `_download()`：定时任务走同一条清理逻辑（下载前快照、结束后清理）。
+- 并发保护：还有别的下载任务在跑时（手动队列或定时任务），清理直接跳过，
+  避免删掉对方刚建好、还没来得及写图的目录。
+
+### Fixed
+
+- 网络中断后库里多出的空目录（在资源管理器里是空壳，库里可能显示成 0 页条目）。
+
+### 测试
+
+- 新增 `tests\manual\test_empty_dirs.py`：只删新建空目录、保留原有空目录与新目录里的文件、
+  并发时跳过、缺目录容错、两条下载入口都真的调用了清理。
+- 全量 `tests\manual\run_all.py --js`：92 个用例全部通过。
+
 ## [2.3.3] - 2026-12-09
 
 ### Summary
