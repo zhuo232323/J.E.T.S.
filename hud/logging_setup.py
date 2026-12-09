@@ -7,7 +7,6 @@ import sys
 import threading
 import time
 import uuid
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 LOGGER_NAME = "jmhud"
@@ -103,6 +102,105 @@ def _report_degraded(target, exc):
         pass
 
 
+class _SessionFileHandler(logging.Handler):
+    """按大小轮转的会话日志，任何时候都不把异常抛回 logging。
+
+    Windows 上日志文件常被编辑器、杀软或另一个 logger 句柄占着，标准
+    RotatingFileHandler 的 os.rename 会抛 PermissionError；logging 再把
+    traceback 打到 stderr，而 pythonw 的 stderr 就指向同一个日志文件，
+    于是「写日志 → 轮转失败 → 打印 traceback → 文件更大 → 再轮转失败」
+    自我放大（曾出现单次会话 600MB 的日志）。这里三条防线：
+
+    - 轮转失败先尝试原地截断（文件被读方占着也能写），实在不行就放弃
+      文件日志，只提示一次；
+    - 写入异常只降级，不抛异常，不写 stderr；
+    - 连续失败 20 次才彻底停用文件日志，之前的失败自动重试。
+    """
+
+    def __init__(self, filename, max_bytes=MAX_BYTES, backup_count=BACKUP_COUNT,
+                 encoding="utf-8"):
+        super().__init__()
+        self.baseFilename = str(filename)
+        self.max_bytes = max(64 * 1024, int(max_bytes))
+        self.backup_count = max(1, int(backup_count))
+        self.encoding = encoding
+        self._lock = threading.Lock()
+        self._fh = None
+        self._size = 0
+        self._failures = 0
+        self._rotate_failures = 0
+        self._degraded = False
+
+    def _open(self):
+        self._fh = open(self.baseFilename, "a", encoding=self.encoding, errors="replace")
+        try:
+            self._size = os.path.getsize(self.baseFilename)
+        except OSError:
+            self._size = 0
+
+    def _close(self):
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except OSError:
+                pass
+            self._fh = None
+
+    def _rotate(self):
+        self._close()
+        try:
+            for index in range(self.backup_count - 1, 0, -1):
+                src = "%s.%d" % (self.baseFilename, index)
+                dst = "%s.%d" % (self.baseFilename, index + 1)
+                if os.path.exists(src):
+                    os.replace(src, dst)
+            os.replace(self.baseFilename, "%s.1" % self.baseFilename)
+        except OSError:
+            # 被占用时无法改名：原地截断继续写，保证文件大小有上限。
+            # 截断也可能失败（只读共享），连续失败多次才彻底停用文件日志。
+            try:
+                with open(self.baseFilename, "w", encoding=self.encoding):
+                    pass
+                self._rotate_failures = 0
+            except OSError as exc:
+                self._rotate_failures += 1
+                if self._rotate_failures >= 20:
+                    self._degraded = True
+                    _report_degraded(self.baseFilename, exc)
+                return
+        try:
+            self._open()
+        except OSError as exc:
+            self._degraded = True
+            _report_degraded(self.baseFilename, exc)
+
+    def emit(self, record):
+        if self._degraded:
+            return
+        try:
+            text = self.format(record) + "\n"
+            data = text.encode(self.encoding, "replace")
+            with self._lock:
+                if self._fh is None:
+                    self._open()
+                self._fh.write(text)
+                self._fh.flush()
+                self._size += len(data)
+                if self._size >= self.max_bytes:
+                    self._rotate()
+                self._failures = 0
+        except Exception:  # noqa: BLE001 - 日志失败绝不能再触发 logging 报错
+            self._close()
+            self._failures += 1
+            if self._failures >= 20:
+                self._degraded = True
+
+    def close(self):
+        with self._lock:
+            self._close()
+        super().close()
+
+
 def setup(state_dir, level=None):
     """初始化 jmhud 日志。重复调用安全（不会重复加 handler）。
 
@@ -110,6 +208,10 @@ def setup(state_dir, level=None):
     而不是在 import 阶段抛 PermissionError 让整个程序起不来。
     """
     numeric = _level(level or os.environ.get("JM_HUD_LOG_LEVEL") or "INFO")
+
+    # 关键：日志写入/轮转失败时 logging 默认会把 traceback 打到 stderr，而
+    # pythonw 的 stderr 就指向同一个日志文件，会形成自我放大的刷屏。
+    logging.raiseExceptions = False
 
     logger = logging.getLogger(LOGGER_NAME)
     logger.setLevel(numeric)
@@ -140,10 +242,9 @@ def setup(state_dir, level=None):
         file_handler = None
         if path is not None:
             try:
-                # delay=True：进程启动后没有任何日志时不落空文件（短命 CLI/测试不再产生 0 字节日志）。
-                file_handler = RotatingFileHandler(
-                    path, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT,
-                    encoding="utf-8", delay=True)
+                # 首次写入时才建文件（短命 CLI/测试不会留下 0 字节日志）。
+                file_handler = _SessionFileHandler(
+                    path, max_bytes=MAX_BYTES, backup_count=BACKUP_COUNT)
             except OSError as exc:
                 _report_degraded(path, exc)
 

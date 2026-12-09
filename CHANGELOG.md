@@ -6,6 +6,33 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.2] - 2026-12-09
+
+### Summary
+
+搜索页排版改成和本地库一致的卡片网格，封面尺寸也和库缩略图一样（同宽 360、3:4）；日志里反复刷屏的
+`GET /api/cover -> 404` 也修了：取不到的封面短时间不再重复请求，服务端同类 404 每分钟只记一条，并且
+日志轮转遇到文件被占用时不再抛异常（以前会在 pythonw 下自我刷屏，日志能涨到几百 MB）。
+
+### Changed
+
+- `hud\web\app.js`：开启封面时 `renderOnline()` 输出与本地库 `.album` 同尺寸的卡片（`.result.card`，封面
+  `/api/cover?id=...&w=360`，作者/分类/TAG 徽章，hover 出「详情/下载」），关闭封面时仍按原来的紧凑行排列；
+  新增 `coverFailedRecently()`/`markCoverFailed()`：取不到封面的车号 15 分钟内不再请求，直接显示占位。
+- `hud\web\style.css`：新增 `#searchResults.cards` 网格（`repeat(auto-fill, minmax(172px, 1fr))`、`gap:12px`）
+  与卡片样式，列宽/封面比例/圆角与本地库 `.album` 一致。
+
+### Fixed
+
+- `hud\server.py`：`/api/cover`、`/api/thumb`、`/api/image`、`/favicon.ico` 的 4xx 不再逐条告警，
+  同路径同状态 60 秒只记一条（带「同类重复已折叠」）；封面 404 响应带 `Cache-Control: public, max-age=180`
+  负缓存，客户端 3 分钟内不会再来问同一张。
+- `hud\logging_setup.py`：新 `_SessionFileHandler` 取代 `RotatingFileHandler`。轮转改名失败（Windows 上文件
+  被另一个句柄占用）时原地截断继续写，写入异常只降级不抛；同时设 `logging.raiseExceptions = False`，
+  避免 logging 把 traceback 再写回同一个日志文件（那是之前日志暴涨的根因）。
+- `tests\manual\test_search_cards_ui.js`、`test_logging_rotation.py`、`test_http_noise_log.py`：分别覆盖
+  卡片排版/封面宽度、轮转被占用、404 折叠。
+
 ## [2.2.1] - 2026-12-08
 
 ### Summary

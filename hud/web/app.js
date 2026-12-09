@@ -91,6 +91,8 @@ const state = {
   translated: new Map(),
   translateBusy: false,
   coverObserver: null,
+  /* 取不到封面的车号：记下时间，15 分钟内不再请求，免得 404 反复刷日志。 */
+  coverFail: new Map(),
 };
 
 function esc(value) {
@@ -620,6 +622,9 @@ function renderOnline() {
 
   const items = data.items || [];
   const coverEnabled = !!(state.cover && state.cover.enabled);
+  /* 有封面时用和本地库一样的卡片网格：172px 起、3:4 封面，图片尺寸与库一致；
+     封面关闭时保持原来的紧凑行，信息密度更高。 */
+  $('#searchResults').classList.toggle('cards', coverEnabled);
   if (!items.length) {
     $('#searchPickbar').hidden = true;
     $('#searchResults').innerHTML = '<div class="empty">没有结果，换个关键词或翻页试试。</div>';
@@ -636,22 +641,40 @@ function renderOnline() {
     if (item.tags && item.tags.length) sub.push(item.tags.slice(0, 4).join(' / '));
     const picked = state.picked.has(String(item.id));
     const inLib = !!item.in_library;
+    const pick = '<label class="pick" title="选中后可批量下载"><input type="checkbox" data-pick="' +
+      esc(item.id) + '"' + (picked ? ' checked' : '') + '></label>';
+    const inlibBadge = inLib
+      ? '<span class="badge inlib" title="本地库已有' + (item.library_rel ? '：' + esc(item.library_rel) : '') + '">已入库</span>'
+      : '';
+    const ops = '<button class="mini" data-act="detail">详情</button>' +
+      '<button class="mini accent" data-act="download"' +
+        (inLib ? ' title="本地库已有这本，重新下载会补齐缺页并覆盖同名文件"' : '') + '>' +
+        (inLib ? '重新下载' : '下载') + '</button>';
+    if (coverEnabled) {
+      const badges = [];
+      if (item.author) badges.push('<span class="badge dim">' + esc(item.author) + '</span>');
+      if (item.category) badges.push('<span class="badge dim">' + esc(item.category) + '</span>');
+      (item.tags || []).slice(0, 3).forEach((name) =>
+        badges.push('<span class="badge tag">' + esc(name) + '</span>'));
+      const cover = coverFailedRecently(item.id)
+        ? '<div class="cover missing"></div>'
+        : '<div class="cover"><img data-src="/api/cover?id=' + enc(item.id) + '&w=360" alt="" loading="lazy" decoding="async"></div>';
+      return '<div class="result card' + (inLib ? ' inlib' : '') + '" data-id="' + esc(item.id) + '">' +
+        pick + cover +
+        '<div class="body"><div class="title">' + esc(item.title) + '</div>' +
+        '<div class="sub"><span class="aid">JM' + esc(item.id) + '</span>' + inlibBadge + '</div>' +
+        (badges.length ? '<div class="badges">' + badges.join('') + '</div>' : '') + '</div>' +
+        '<div class="hover">' + ops + '</div></div>';
+    }
     return '<div class="result' + (inLib ? ' inlib' : '') + '" data-id="' + esc(item.id) + '">' +
-      '<label class="pick" title="选中后可批量下载"><input type="checkbox" data-pick="' + esc(item.id) + '"' + (picked ? ' checked' : '') + '></label>' +
-      (coverEnabled ? '<div class="cover"><img data-src="/api/cover?id=' + enc(item.id) + '" alt="" loading="lazy" decoding="async"></div>' : '') +
+      pick +
       '<div class="idx">' + item.index + '</div>' +
       '<div class="body">' +
         '<div class="title">' + esc(item.title) + '</div>' +
-        '<div class="sub"><span class="aid">JM' + esc(item.id) + '</span>' +
-          (inLib ? '<span class="badge inlib" title="本地库已有' + (item.library_rel ? '：' + esc(item.library_rel) : '') + '">已入库</span>' : '') +
-          esc(sub.join('　')) + '</div>' +
+        '<div class="sub"><span class="aid">JM' + esc(item.id) + '</span>' + inlibBadge +
+          esc((sub.length ? '　' : '') + sub.join('　')) + '</div>' +
       '</div>' +
-      '<div class="ops">' +
-        '<button class="mini" data-act="detail">详情</button>' +
-        '<button class="mini accent" data-act="download"' +
-          (inLib ? ' title="本地库已有这本，重新下载会补齐缺页并覆盖同名文件"' : '') + '>' +
-          (inLib ? '重新下载' : '下载') + '</button>' +
-      '</div></div>';
+      '<div class="ops">' + ops + '</div></div>';
   }).join('');
   updateSearchPicked();
   observeCovers();
@@ -731,6 +754,25 @@ function loadCover(img) {
   if (!src) return;
   img.removeAttribute('data-src');
   img.src = src;
+}
+
+/* 封面取不到的车号 15 分钟内不再请求：搜索页频繁重绘时，缺封面的本子
+   每次都发 /api/cover 只会换来一串 404。 */
+const COVER_FAIL_TTL = 15 * 60 * 1000;
+
+function coverFailedRecently(id) {
+  const key = String(id);
+  const at = state.coverFail.get(key);
+  if (!at) return false;
+  if (Date.now() - at > COVER_FAIL_TTL) {
+    state.coverFail.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markCoverFailed(id) {
+  if (id) state.coverFail.set(String(id), Date.now());
 }
 
 function observeCovers() {
@@ -4564,6 +4606,8 @@ function bindUI() {
     if (!img.matches || !img.matches('.cover img')) return;
     const box = img.closest('.cover');
     if (box) box.classList.add('missing');
+    const row = img.closest('.result');
+    if (row) markCoverFailed(row.dataset.id);
   }, true);
   $('#searchSelectAll').addEventListener('change', toggleSelectAll);
   $('#btnSearchClear').addEventListener('click', clearPicked);

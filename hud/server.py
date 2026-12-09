@@ -59,6 +59,24 @@ POST_PATHS = frozenset({
     "/api/postprocess",
 })
 
+# 这些资源取不到是常态（封面没缓存、缩略图源文件被移走、浏览器探测 favicon），
+# 逐条写 WARNING 会刷满日志面板。同路径 + 状态码 60 秒内只记一次，其余折叠。
+_NOISE_PATHS = ("/api/cover", "/api/thumb", "/api/image", "/favicon.ico")
+_NOISE_LOCK = threading.Lock()
+_NOISE_STATE = {}
+
+
+def _noise_count(path, status, window=60.0):
+    now = time.time()
+    key = (path, status)
+    with _NOISE_LOCK:
+        last, count = _NOISE_STATE.get(key, (0.0, 0))
+        if now - last < window:
+            _NOISE_STATE[key] = (last, count + 1)
+            return 0
+        _NOISE_STATE[key] = (now, 1)
+        return count or 1
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -100,6 +118,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _error(self, message, status=400, allow=None):
         self._json({"ok": False, "error": str(message)}, status, allow=allow)
+
+    def _cover_missing(self, message, seconds=180):
+        """封面暂时取不到：404 + 短负缓存，客户端 3 分钟内别再反复问同一张。"""
+        body = json.dumps({"ok": False, "error": str(message)},
+                          ensure_ascii=False).encode("utf-8")
+        self._status = 404
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=%d" % int(seconds))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
 
     def _file(self, path, content_type=None, cache=False):
         try:
@@ -226,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     target = app.cover(query.get("id", ""), query.get("w", 96))
             except ValueError as e:
-                return self._error(str(e), 404)
+                return self._cover_missing(str(e))
             return self._file(target, "image/jpeg", cache=True)
         if path == "/api/comments":
             return self._json({"ok": True, "data": app.album_comments(
@@ -506,6 +537,13 @@ class Handler(BaseHTTPRequestHandler):
         status = getattr(self, "_status", 0) or 0
         duration = (time.time() - started) * 1000
         path = path or self.path
+        if status < 500 and path.startswith(_NOISE_PATHS):
+            merged = _noise_count(path, status)
+            if not merged:
+                return
+            self.logger.info("%s %s -> %s (%.0fms)%s", method, path, status, duration,
+                             "" if merged == 1 else "（同类重复已折叠）")
+            return
         if status >= 500:
             level = logging.ERROR
         elif status >= 400:
