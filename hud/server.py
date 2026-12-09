@@ -27,6 +27,7 @@ STATIC_TYPES = {
 # tests/manual/test_routes_method.py 会扫描源码校验两个集合与路由字面量一致。
 GET_PATHS = frozenset({
     "/api/status", "/api/events", "/api/library", "/api/library/duplicates",
+    "/api/library/tree-scan",
     "/api/tags", "/api/download/queue", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
     "/api/comments", "/api/recommend",
@@ -53,7 +54,7 @@ POST_PATHS = frozenset({
     "/api/network/manual",
     "/api/network/mode",
     "/api/settings", "/api/prefs", "/api/library/rename", "/api/library/delete",
-    "/api/library/delete-duplicates", "/api/library/mkdir", "/api/library/reveal",
+    "/api/library/delete-duplicates", "/api/library/tree-fix", "/api/library/mkdir", "/api/library/reveal",
     "/api/library/append-ids", "/api/library/import/pick",
     "/api/library/import/scan", "/api/library/import/run", "/api/open",
     "/api/window", "/api/logs/open", "/api/logs/level", "/api/diagnostics",
@@ -280,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("tag", ""), query.get("q", "")))
         if path == "/api/library/duplicates":
             return self._json(app.library_duplicates())
+        if path == "/api/library/tree-scan":
+            return self._json({"ok": True, "plan": app.library_tree_scan()})
         if path == "/api/tags":
             return self._json(app.library_tags(
                 query.get("q", ""), query.get("limit", 12)))
@@ -560,6 +563,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.delete_library(body.get("rels") or []))
         if path == "/api/library/delete-duplicates":
             return self._json(app.delete_library_duplicates(body.get("ids") or []))
+        if path == "/api/library/tree-fix":
+            return self._json(app.library_tree_fix())
         if path == "/api/library/mkdir":
             return self._json(app.mkdir_library(body.get("parent", ""), body.get("name", "")))
         if path == "/api/library/reveal":

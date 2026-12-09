@@ -841,6 +841,19 @@ select option { background: #171a26; color: var(--text); }
 .dup-keep { color: #9be6b4; }
 .dup-drop { color: #ffb3b9; }
 
+/* 文件树修复：顶部三个统计数字 + 分区标题 */
+.treefix-stats {
+  display: flex; gap: 18px; flex-wrap: wrap;
+  margin-top: 10px; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted); font-size: 12px;
+}
+.treefix-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
+.treefix-sec + .treefix-sec { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.treefix-sec-head { color: #c9b3ff; font-weight: 600; margin-bottom: 6px; }
+.treefix-empty { color: var(--muted); font-size: 12px; line-height: 1.7; word-break: break-all; }
+
 .empty { color: #666d84; text-align: center; padding: 34px 10px; font-size: 12.5px; }
 
 /* ---------------------------------------------------------------- 下载 */

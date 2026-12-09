@@ -85,6 +85,7 @@ from . import core_update as core_update_tool  # noqa: E402
 from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
+from . import treefix as treefix_tool  # noqa: E402
 from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
 
 # 线路顺序由 hud/network.py 负责，别再让 jmcomic 在建客户端时同步拉域名列表。
@@ -810,6 +811,8 @@ class HudApp:
         # 推荐结果在内存里放 30 分钟：画像和候选都从记忆/站内来，没必要每次点开都重算。
         self._recommend_lock = threading.RLock()
         self._recommend_cache = None
+        # 文件树修复是离线重操作：扫描 + 执行共用一把锁，避免两个窗口同时动文件。
+        self._treefix_lock = threading.RLock()
         # 发评论必须走网页端客户端，和上面取封面/详情用的 API 客户端分开建。
         self._comment_lock = threading.RLock()
         self._comment_client = None
@@ -2075,6 +2078,44 @@ class HudApp:
         result["groups"] = len(kept)
         LOG.info("清理重复车号：%s 组，移入回收站 %s 个", len(kept), len(rels))
         return result
+
+    # ---------- 文件树修复（离线）
+
+    def _treefix_items(self):
+        """把库条目压成 treefix 需要的 {rel, id, count}，不带封面等展示字段。"""
+        return [{"rel": item.get("rel"), "id": item.get("id"),
+                 "count": item.get("count")} for item in self._library_entries()]
+
+    def library_tree_scan(self):
+        """只读扫描下载目录：重复车号、同本子内重复文件、空目录。"""
+        with self._treefix_lock:
+            items = self._treefix_items()
+            try:
+                return treefix_tool.scan(self.base_dir, items)
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+
+    def library_tree_fix(self):
+        """执行修复：合并重复车号、去掉同本子内重复文件、清空目录。
+
+        所有被移除的内容进 `<下载目录>/.hud-treefix/<时间戳>/`，附清单和还原脚本。
+        下载进行中会拒绝执行，避免和下载线程抢同一个目录。
+        """
+        with self._treefix_lock:
+            if library_index.active_downloads() > 0:
+                raise ValueError("正在下载，等当前任务结束再修复文件树")
+            items = self._treefix_items()
+            try:
+                result = treefix_tool.apply(self.base_dir, items)
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+            stats = result.get("stats") or {}
+            LOG.info("一键修复文件树：重复车号 %s 组、去重文件 %s 个、空目录 %s 个",
+                     stats.get("dup_groups", 0), stats.get("drop_files", 0),
+                     stats.get("empty_dirs", 0))
+            self.events.push("library_tree", ok=True, stats=stats,
+                             backup=result.get("backup") or "")
+            return result
 
     def mkdir_library(self, parent_rel, name):
         parent = self._resolve(parent_rel) if parent_rel else self.base_dir
