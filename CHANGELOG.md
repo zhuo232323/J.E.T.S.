@@ -6,6 +6,42 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.0] - 2026-12-09
+
+### Summary
+
+两个新功能。老板键：在设置页录入一组全局组合键（默认 Ctrl+Shift+B），按一次把窗口隐藏到后台，
+再按一次恢复；可在设置里随时换键，清空保存即关闭。整理文件树：库页新增「整理文件树…」（离线），
+把目录名统一成「标题 [JM车号]」，并把本子里散落在分卷/章节子目录中的图片归并到本子根目录、
+按顺序重编号；所有改名和移动都记清单，`restore.py` 可整体还原。
+
+### Added
+
+- `hud/hotkey.py`：全局快捷键模块。`normalize()` 统一组合键写法（修饰键排序、别名 ctrl/control、
+  win/cmd/meta 等），`parse()` 返回 Win32 的 (modifiers, vk)，`BossKeyManager` 在独立线程里
+  `RegisterHotKey` + 消息循环，注册失败（被占用/系统拒绝）抛 `HotkeyError`；仅支持 Windows。
+- `hud/treefix.py`：`organize_scan()` 只读扫描（要改名的目录、要归并散图的本子），
+  `organize()` 执行；改名/移动写进 `.hud-treefix/<时间戳>/manifest.json` 与 `restore.py`，
+  `restore.py` 按倒序还原 `rename_dir` / `flatten` / `move` 动作。
+- `hud/core.py`：`start_boss_key()` / `stop_boss_key()` / `apply_boss_key()` /
+  `boss_key` 属性、`_toggle_boss_window()`（隐藏/恢复窗口）；`library_tree_organize_scan()` /
+  `library_tree_organize()`（下载中拒绝执行，标题取本子记忆）；`settings()` 增 `boss_key`、
+  `boss_key_default`，`save_settings()`/`save_prefs` 支持保存老板键。
+- `hud/app.py`：建窗后 `start_boss_key()`；退出时 `shutdown()` 注销老板键。
+- 接口：`GET /api/library/tree-organize-scan`、`POST /api/library/tree-organize`；
+  `POST /api/settings` 增加 `boss_key`。
+- 设置页「老板键」：点输入框直接按组合键录入，`#btnBossKeyDefault` 恢复默认；
+  库页修复条新增 `#btnTreeOrganize`（「整理文件树…」），复用修复弹窗的样式。
+
+### Tests
+
+- `tests/manual/test_hotkey.py`：规范化/解析/注册占用/注销/消息回调。
+- `tests/manual/test_treefix_organize.py`：扫描计划、dry_run 不动文件、改名+归并+去重+隐藏目录保留、
+  清单与 `restore.py` 还原、整理后无剩余工作、目录不存在报错。
+- `tests/manual/test_tree_organize_route.py`：两个接口的 200/405，下载中拒绝整理，标题从记忆读取。
+- `tests/manual/test_tree_organize_ui.py`：入口在库页、老板键在设置页、前端函数与绑定存在。
+- `tests/manual/test_import_settings.py`：FakeApp 补齐 `boss_key` 字段。
+
 ## [2.5.0] - 2026-12-09
 
 ### Summary

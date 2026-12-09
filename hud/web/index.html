@@ -163,6 +163,7 @@
         <button class="btn ghost" id="btnRepairScan" title="按车号并查详情页，比对本地图片数，把页数不够的本子排队修复；请求量约等于库里本子数，可随时停止">一键修复缺页</button>
         <button class="btn danger ghost" id="btnRepairScanStop" hidden>停止比对</button>
         <button class="btn ghost" id="btnTreeFix" title="离线整理下载目录：合并重复车号、去掉同一本子里重复的文件、清掉空目录；被移除的内容先放进 .hud-treefix 隔离区，可还原">修复文件树…</button>
+        <button class="btn ghost" id="btnTreeOrganize" title="离线整理下载目录：目录名统一成「标题 [JM车号]」，本子里的散图和分卷图片归并到根目录并顺序重编号；改名和移动都记清单，可还原">整理文件树…</button>
         <span class="meta" id="repairScanMeta">按车号并查详情，把页数不够的本子排进修复队列</span>
         <span class="meta" id="repairFailureHint" hidden></span>
       </div>
@@ -540,6 +541,18 @@
         <div class="section-title">本地库显示</div>
         <label class="checkline"><input id="setLibraryCover" type="checkbox" checked> 展示封面图（关闭后像搜索结果一样按行排列）</label>
         <div class="hint">只影响「库」标签页的排列方式，立即生效并保存在本机浏览器；封面图从本地缩略图读取，不额外联网。两种排列都保留阅读、详情、打开、导出和勾选批量操作，行排列时这些按钮固定在行的右侧。</div>
+      </div>
+      <div class="card">
+        <div class="section-title">老板键</div>
+        <div class="form">
+          <label>快捷键
+            <input id="setBossKey" type="text" placeholder="ctrl+shift+b" readonly>
+          </label>
+        </div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn ghost" id="btnBossKeyDefault">恢复默认</button>
+        </div>
+        <div class="hint">点一下输入框，直接按组合键录入：至少带 Ctrl / Alt / Shift / Win 之一，再加一个主键（字母、数字、F1~F24、方向键等）。按一次隐藏窗口，再按一次恢复；清空后保存表示不启用。留空保存即可关闭。</div>
       </div>
       <div class="card">
         <div class="section-title">内核库（jmcomic）</div>

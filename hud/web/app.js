@@ -2335,6 +2335,81 @@ async function runTreeFix() {
   }
 }
 
+function organizePlanText(stats) {
+  stats = stats || {};
+  const bits = [];
+  if (stats.rename) bits.push('目录改名 ' + stats.rename + ' 个');
+  if (stats.flatten) bits.push('归并散图 ' + stats.flatten + ' 本 / ' + (stats.flatten_images || 0) + ' 张');
+  return bits.length ? bits.join('、') : '没有需要整理的内容';
+}
+
+function organizePlanHtml(plan) {
+  const stats = plan.stats || {};
+  const renames = plan.renames || [];
+  const flattens = plan.flattens || [];
+  const hasWork = !!plan.has_work;
+  const sections = [];
+
+  if (renames.length) {
+    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">目录改名（统一成「标题 [JM车号]」）</div>' +
+      treeFixList(renames, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) + '</div>' +
+        '<div class="dup-keep">→ ' + esc(row.target) + '</div></div>') + '</div>');
+  }
+  if (flattens.length) {
+    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">归并散图（本子根目录下按顺序重编号）</div>' +
+      treeFixList(flattens, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) + '</div>' +
+        '<div class="dup-keep">' + Number(row.images || 0) + ' 张图，来自 ' + Number(row.subdir_count || 0) +
+        ' 个子目录' + (row.conflict ? '（' + esc(row.conflict) + '）' : '') + '</div>' +
+        '<div class="dup-drop">' + (row.subdirs || []).slice(0, 5).map((dir) => esc(dir)).join('<br>') +
+        ((row.subdirs || []).length > 5 ? '<br>…' : '') + '</div></div>') + '</div>');
+  }
+
+  openModal('<h2>整理文件树</h2>' +
+    '<div class="modal-sub">离线整理下载目录：目录名统一成「标题 [JM车号]」，本子里的散图和分卷图片归并到根目录并顺序重编号。' +
+    '所有改名和移动都记进 .hud-treefix 清单（restore.py 可还原）；下载进行中不允许执行。</div>' +
+    '<div class="treefix-stats"><span>目录改名 <b>' + (stats.rename || 0) + '</b></span>' +
+    '<span>归并本子 <b>' + (stats.flatten || 0) + '</b></span>' +
+    '<span>归并图片 <b>' + (stats.flatten_images || 0) + '</b> 张</span></div>' +
+    '<div class="pick-list">' + (hasWork ? sections.join('') : '<div class="empty">文件树已经很规整，不需要整理</div>') + '</div>' +
+    '<div class="modal-actions"><button class="btn ghost" id="organizeCancel">' + (hasWork ? '取消' : '关闭') + '</button>' +
+    (hasWork ? '<button class="btn primary" id="organizeOk">执行整理</button>' : '') + '</div>');
+
+  $('#organizeCancel').addEventListener('click', closeModal);
+  const ok = $('#organizeOk');
+  if (ok) ok.addEventListener('click', runTreeOrganize);
+}
+
+async function openTreeOrganizeModal() {
+  const button = $('#btnTreeOrganize');
+  if (button) { button.disabled = true; button.textContent = '扫描中…'; }
+  try {
+    const result = await api('/api/library/tree-organize-scan');
+    organizePlanHtml(result.plan || {});
+  } catch (e) {
+    toast('扫描文件树失败：' + e.message, 'err');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '整理文件树…'; }
+  }
+}
+
+async function runTreeOrganize() {
+  const ok = $('#organizeOk');
+  if (ok) { ok.disabled = true; ok.textContent = '整理中…'; }
+  try {
+    const result = await api('/api/library/tree-organize', {});
+    const stats = (result && result.stats) || {};
+    const extra = result && result.backup
+      ? '；被改名/移动的内容清单在 ' + result.backup + '（restore.py 可还原）' : '';
+    toast('文件树已整理：' + organizePlanText(stats) + extra, 'ok');
+    closeModal();
+    await loadLibrary();
+    if ($('#libraryMeta') && state.library.length) refreshRepairScan();
+  } catch (e) {
+    toast(e.message, 'err');
+    if (ok) { ok.disabled = false; ok.textContent = '执行整理'; }
+  }
+}
+
 async function appendLibraryIds() {
   if (!window.confirm('扫描库中缺少车号的一级目录，并按本地导入记录/旧日志补上 [JM车号] 后缀？\n无法识别的目录不会改。')) return;
   const btn = $('#btnLibAppendIds');
@@ -3536,10 +3611,51 @@ async function loadSettings() {
     if (appendId) appendId.checked = settings.append_id !== false;
     const libCover = $('#setLibraryCover');
     if (libCover) libCover.checked = settings.library_cover !== false;
+    const bossKey = $('#setBossKey');
+    if (bossKey) bossKey.value = settings.boss_key || '';
     if (state.status && state.status.log_level) {
       $('#logLevel').value = String(state.status.log_level).toUpperCase();
     }
   } catch (e) { /* ignore */ }
+}
+
+/* 老板键录入：点一下输入框，直接按组合键，转成后端认的 "ctrl+shift+b" 形式。 */
+const BOSS_KEY_ALIAS = { control: 'ctrl', option: 'alt', cmd: 'win', meta: 'win', super: 'win', ' ': 'space', spacebar: 'space' };
+const BOSS_KEY_IGNORED = ['capslock', 'numlock', 'scrolllock', 'contextmenu', 'altgraph', 'escape', 'tab'];
+
+function bossKeySpec(event) {
+  const parts = [];
+  if (event.ctrlKey) parts.push('ctrl');
+  if (event.altKey) parts.push('alt');
+  if (event.shiftKey) parts.push('shift');
+  if (event.metaKey) parts.push('win');
+  const raw = String(event.key || '').toLowerCase();
+  if (BOSS_KEY_IGNORED.includes(raw) || ['control', 'alt', 'shift', 'meta'].includes(raw)) return '';
+  if (!parts.length) return '';
+  const key = BOSS_KEY_ALIAS[raw] || raw;
+  return key ? parts.concat(key).join('+') : '';
+}
+
+function bindBossKeyInput() {
+  const input = $('#setBossKey');
+  if (!input) return;
+  input.addEventListener('keydown', (event) => {
+    event.preventDefault();
+    const spec = bossKeySpec(event);
+    if (spec) input.value = spec;
+  });
+  const defaultButton = $('#btnBossKeyDefault');
+  if (defaultButton) {
+    defaultButton.addEventListener('click', async () => {
+      try {
+        const settings = await api('/api/settings');
+        input.value = (settings && settings.boss_key_default) || 'ctrl+shift+b';
+        toast('已填入默认键位，点「保存配置」生效', 'ok');
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    });
+  }
 }
 
 async function saveSettings() {
@@ -3551,13 +3667,16 @@ async function saveSettings() {
       import_max: Number($('#setImportMax').value || 0),
       append_id: $('#setAppendId').checked,
       library_cover: $('#setLibraryCover').checked,
+      boss_key: ($('#setBossKey') || { value: '' }).value.trim(),
     });
     applyLibraryCover(result.settings.library_cover !== false);
+    if ($('#setBossKey')) $('#setBossKey').value = result.settings.boss_key || '';
     toast('配置已保存', 'ok');
     appendLog('已保存设置：impl=' + result.settings.impl +
       ' image=' + result.settings.image + ' photo=' + result.settings.photo +
       ' 导入上限=' + (result.settings.import_max || '不限制') +
-      ' 补车号=' + (result.settings.append_id ? '开启' : '关闭'), 'info');
+      ' 补车号=' + (result.settings.append_id ? '开启' : '关闭') +
+      ' 老板键=' + (result.settings.boss_key || '不启用'), 'info');
     await refreshStatus();
   } catch (e) {
     toast('保存失败：' + e.message, 'err');
@@ -5273,6 +5392,8 @@ function bindUI() {
   const libraryCoverToggle = $('#setLibraryCover');
   if (libraryCoverToggle) libraryCoverToggle.checked = state.libraryCover !== false;
   $('#setLibraryCover').addEventListener('change', (event) => setLibraryCover(event.target.checked));
+  bindBossKeyInput();
+  $('#btnTreeOrganize').addEventListener('click', openTreeOrganizeModal);
   $('#btnSaveSettings').addEventListener('click', saveSettings);
   $('#btnOpenOption').addEventListener('click', () =>
     api('/api/open', { kind: 'option' }).catch((e) => toast(e.message, 'err')));

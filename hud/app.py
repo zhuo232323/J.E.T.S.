@@ -119,6 +119,7 @@ def main():
         text_select=False,
     )
     app.window = window
+    app.start_boss_key()
 
     profile = _STATE / "webview"
     profile.mkdir(parents=True, exist_ok=True)

@@ -86,6 +86,7 @@ from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
 from . import treefix as treefix_tool  # noqa: E402
+from . import hotkey as hotkey_tool  # noqa: E402
 from .download_failures import DownloadFailureStore  # noqa: E402
 from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
 
@@ -842,6 +843,11 @@ class HudApp:
         self._enrich_lock = threading.Lock()
         self._enrich_running = False
         self.window = None
+        # 老板键：全局快捷键，按下隐藏窗口、再按恢复；换键在设置页做。
+        self._boss_lock = threading.RLock()
+        self._boss_key = None
+        self._boss_spec = ""
+        self._boss_hidden = False
         self._normal_size = (940, 660)
         self._compact = False
         self._min_size_applied = False
@@ -962,6 +968,8 @@ class HudApp:
                 set_log_level(name)
             elif key == "library_cover":
                 self.prefs.set("library_cover", clean_bool(value, True))
+            elif key == "boss_key":
+                self.prefs.set("boss_key", self.apply_boss_key(value))
         return {"prefs": self.prefs.all(), "settings": self.settings()}
 
     def option(self):
@@ -2118,6 +2126,53 @@ class HudApp:
                      stats.get("empty_dirs", 0))
             self.events.push("library_tree", ok=True, stats=stats,
                              backup=result.get("backup") or "")
+            return result
+
+    def _treefix_titles(self):
+        """车号 → 记忆里的本子标题，用来把目录名统一成「标题 [JM车号]」。"""
+        titles = {}
+        if self.memory is None:
+            return titles
+        try:
+            for album_id, row in self.memory.albums_snapshot().items():
+                title = str(row.get("title") or "").strip()
+                if title:
+                    titles[str(album_id)] = title
+        except Exception:  # noqa: BLE001
+            LOG.exception("读取本子标题失败（整理时只用目录名）")
+        return titles
+
+    def library_tree_organize_scan(self):
+        """只读扫描：目录名要统一的、散图要归并的。"""
+        with self._treefix_lock:
+            items = self._treefix_items()
+            try:
+                return treefix_tool.organize_scan(self.base_dir, items,
+                                                  self._treefix_titles())
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+
+    def library_tree_organize(self):
+        """执行整理：目录名统一成「标题 [JM车号]」，本子里的散图/分卷图片归并到根目录。
+
+        改名和移动都记进 `.hud-treefix/<时间戳>/manifest.json`，restore.py 可还原。
+        下载进行中拒绝执行，避免和下载线程抢同一个目录。
+        """
+        with self._treefix_lock:
+            if library_index.active_downloads() > 0:
+                raise ValueError("正在下载，等当前任务结束再整理文件树")
+            items = self._treefix_items()
+            try:
+                result = treefix_tool.organize(self.base_dir, items,
+                                               self._treefix_titles())
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+            stats = result.get("stats") or {}
+            LOG.info("整理文件树：改名 %s 个、归并 %s 本 / %s 张图",
+                     stats.get("rename", 0), stats.get("flatten", 0),
+                     stats.get("flatten_images", 0))
+            self.events.push("library_tree", action="organize", ok=True,
+                             stats=stats, backup=result.get("backup") or "")
             return result
 
     def mkdir_library(self, parent_rel, name):
@@ -4517,22 +4572,24 @@ class HudApp:
             "import_max": _read_import_settings()["max_albums"],
             "append_id": _read_naming_settings()["append_id"],
             "library_cover": self.library_cover,
+            "boss_key": self.boss_key,
+            "boss_key_default": hotkey_tool.DEFAULT_SPEC,
             "log_level": level_name(),
             "base_dir": str(self.base_dir),
             "option": str(OPTION_PATH),
         }
 
     def save_settings(self, impl=None, image=None, photo=None, import_max=None,
-                      append_id=None, library_cover=None):
+                      append_id=None, library_cover=None, boss_key=None):
         # 两个设置保存请求可能同时到达（多线程 HTTP 服务器）：读改写 option.yml
         # 必须串行，否则一方刚写好的键会被另一方的旧快照覆盖。
         with self._settings_lock:
             return self._save_settings(impl=impl, image=image, photo=photo,
                                        import_max=import_max, append_id=append_id,
-                                       library_cover=library_cover)
+                                       library_cover=library_cover, boss_key=boss_key)
 
     def _save_settings(self, impl=None, image=None, photo=None, import_max=None,
-                       append_id=None, library_cover=None):
+                       append_id=None, library_cover=None, boss_key=None):
         # 并发只允许在准则范围内调整：图 ≤8、章节 ≤4（走代理时用户自行再减半）。
         if image is not None:
             try:
@@ -4557,6 +4614,10 @@ class HudApp:
         if library_cover is not None:
             self.prefs.set("library_cover", clean_bool(library_cover, True))
             LOG.info("库页封面展示: %s", "开启" if self.library_cover else "关闭")
+        if boss_key is not None:
+            normalized = self.apply_boss_key(boss_key)
+            self.prefs.set("boss_key", normalized)
+            LOG.info("老板键: %s", normalized or "不启用")
         saved_import_max = None
         if import_max is not None:
             try:
@@ -5055,6 +5116,63 @@ class HudApp:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
+    # ---------- 老板键
+
+    @property
+    def boss_key(self):
+        """当前老板键；没设置过用默认值，空串表示不启用。"""
+        value = self.prefs.get("boss_key")
+        return hotkey_tool.DEFAULT_SPEC if value is None else str(value)
+
+    def apply_boss_key(self, spec):
+        """注册/换绑老板键；失败时保留原来的键继续可用。"""
+        with self._boss_lock:
+            previous = self._boss_spec or self.boss_key
+            if self._boss_key is None:
+                self._boss_key = hotkey_tool.BossKeyManager(self._toggle_boss_window)
+            try:
+                normalized = self._boss_key.apply(spec)
+            except hotkey_tool.HotkeyError as exc:
+                if previous:
+                    try:
+                        self._boss_key.apply(previous)
+                    except hotkey_tool.HotkeyError:
+                        LOG.warning("恢复原老板键失败: %s", previous)
+                raise ValueError(str(exc))
+            self._boss_spec = normalized
+            return normalized
+
+    def start_boss_key(self):
+        """窗口就绪后按偏好注册老板键；失败只记日志，不影响 HUD 启动。"""
+        try:
+            self.apply_boss_key(self.boss_key)
+        except ValueError as exc:
+            LOG.warning("老板键未启用: %s", exc)
+
+    def _toggle_boss_window(self):
+        win = self.window
+        if win is None:
+            return
+        with self._boss_lock:
+            try:
+                if self._boss_hidden:
+                    win.show()
+                    self._boss_hidden = False
+                    LOG.debug("老板键：恢复窗口")
+                else:
+                    win.hide()
+                    self._boss_hidden = True
+                    LOG.debug("老板键：隐藏窗口")
+            except Exception:  # noqa: BLE001
+                LOG.exception("老板键切换窗口失败")
+                self._boss_hidden = False
+
+    def stop_boss_key(self):
+        with self._boss_lock:
+            if self._boss_key is not None:
+                self._boss_key.stop()
+            self._boss_hidden = False
+
     # ---------- 其它
 
     def open_path(self, rel=None, kind="downloads"):
@@ -5077,6 +5195,10 @@ class HudApp:
 
     def shutdown(self):
         """HUD 退出时停止定时调度、VPN（按 stop_on_exit）并恢复系统代理。"""
+        try:
+            self.stop_boss_key()
+        except Exception:  # noqa: BLE001
+            LOG.exception("注销老板键失败")
         stop = getattr(self, "_prune_stop", None)
         if stop is not None:
             stop.set()

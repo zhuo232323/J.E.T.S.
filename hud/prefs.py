@@ -16,7 +16,9 @@ LOG = logging.getLogger("jmhud.prefs")
 # 允许写入的键（未知键直接忽略，避免前端随手塞垃圾）
 # network_mode: 三档网络开关的记忆（direct=显式直连 / system=系统代理 / vpn=VPN 接管 / ""=自定义代理）
 # network_fallback: 停掉 VPN 后 option.yml 回落到的模式（此时 VPN 已不可用，写回"system"最稳）
-ALLOWED = ("log_level", "library_cover", "network_mode", "network_fallback")
+# boss_key: 老板键组合（空串=不启用），保存后立即重新注册
+ALLOWED = ("log_level", "library_cover", "network_mode", "network_fallback",
+           "boss_key")
 
 NETWORK_MODES = ("direct", "system", "vpn", "")
 
