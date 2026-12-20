@@ -6,6 +6,34 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.2] - 2026-12-20
+
+### Summary
+
+日志控制台现在会平滑跟随新日志：长行、连续多行、主动上翻后再回到底部都能正确跟随；
+同时把“安装包和发布产物绝不包含个人信息”写进工作流，并给本地安装包构建加了发布前检查。
+
+### Fixed
+
+- `hud\web\app.js`：日志自动滚动改用“跟随状态 + 微任务合并 + 平滑滚动”。用户原本在底部时，
+  追加换行后很高的日志行也不会再把跟随卡死；同一轮推送的多行合并成一次滚动；用户往上翻会暂停跟随，
+  滚回底部后恢复；控制台收起后再展开，若原本跟随则重新贴底。
+- `hud\web\style.css`：`.logs` 增加 `overscroll-behavior: contain`，避免日志滚到底后把滚轮传给外层页面。
+
+### Changed
+
+- `WORKFLOW.md`：新增第 9 节“发布产物 / 安装包：绝不包含个人信息”，明确安装包与 Release 附件不得带真实
+  `option.yml`、`.hud/`、`downloads/`、`logs/`、`memory/`、KEY/token 等；安装包只能从
+  `option.example.yml` 生成默认配置，构建前必须做白名单与个人信息预检。配套更新本地 `AGENTS.md`。
+- 本地安装包构建器：增加 `-CheckOnly` 预检模式；编译前检查 staging 顶层、源码/工具目录和文本凭据特征，
+  发现个人信息或敏感文件立即中止。
+
+### Tests
+
+- 新增 `tests/manual/test_log_scroll_ui.js`：高行跟随、连续多行合并、上翻暂停/回底恢复、平滑滚动防误判、
+  无 `scrollTo` 退化路径。
+- 全量回归：`77` 个 Python 用例、`25` 个 JS 用例全部通过；`node --check`、`check_html.py`、AST 检查通过。
+
 ## [2.6.1] - 2026-12-20
 
 ### Summary

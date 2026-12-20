@@ -62,6 +62,9 @@ const state = {
   reader: { rel: null, album: null, pages: [], mode: 'scroll' },
   lastTaskState: null,
   logFilter: 'info',
+  /* 日志是否跟随到底部：用户往上翻后暂停，回到底部再恢复。 */
+  logPinned: true,
+  logScrollGuardUntil: 0,
   diagText: '',
   importItems: [],
   importScanning: false,
@@ -151,6 +154,79 @@ function toast(message, kind) {
 }
 
 const LOG_RANK = { debug: 0, info: 1, warning: 2, error: 3 };
+const LOG_BOTTOM_EPS = 8;
+const LOG_SMOOTH_SETTLE_MS = 600;
+let logFollowQueued = false;
+let logSmoothTimer = 0;
+
+function logsAtBottom(logs) {
+  return logs.scrollHeight - logs.scrollTop - logs.clientHeight <= LOG_BOTTOM_EPS;
+}
+
+/* 同一轮事件里可能连续 push 很多行，用微任务合并成一次滚动，避免逐行抖动。 */
+function queueLogFollow() {
+  if (logFollowQueued) return;
+  logFollowQueued = true;
+  Promise.resolve().then(() => {
+    logFollowQueued = false;
+    const logs = $('#logs');
+    if (!logs || !state.logPinned) return;
+    scrollLogsToBottom(logs, true);
+  });
+}
+
+function scrollLogsToBottom(logs, smooth) {
+  if (!logs) return;
+  const target = logs.scrollHeight;
+  const distance = target - logs.scrollTop - logs.clientHeight;
+  if (distance <= 0) {
+    state.logPinned = true;
+    return;
+  }
+  state.logPinned = true;
+  if (!smooth || typeof logs.scrollTo !== 'function') {
+    logs.scrollTop = target;
+    return;
+  }
+  state.logScrollGuardUntil = Date.now() + LOG_SMOOTH_SETTLE_MS;
+  try {
+    logs.scrollTo({ top: target, behavior: 'smooth' });
+  } catch (e) {
+    logs.scrollTop = target;
+  }
+  if (logSmoothTimer) clearTimeout(logSmoothTimer);
+  logSmoothTimer = setTimeout(() => {
+    logSmoothTimer = 0;
+    state.logScrollGuardUntil = 0;
+    if (!state.logPinned) return;
+    const box = $('#logs');
+    if (box && !logsAtBottom(box)) box.scrollTop = box.scrollHeight;
+  }, LOG_SMOOTH_SETTLE_MS);
+}
+
+function bindLogScroll() {
+  const logs = $('#logs');
+  if (!logs || !logs.addEventListener) return;
+  logs.addEventListener('scroll', () => {
+    if (Date.now() < state.logScrollGuardUntil) return;
+    state.logPinned = logsAtBottom(logs);
+  }, { passive: true });
+  logs.addEventListener('wheel', (event) => {
+    if (event && event.deltaY < 0) {
+      state.logPinned = false;
+      state.logScrollGuardUntil = 0;
+    }
+  }, { passive: true });
+  logs.addEventListener('pointerdown', () => {
+    state.logScrollGuardUntil = 0;
+  }, { passive: true });
+  logs.addEventListener('keydown', (event) => {
+    if (event && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) {
+      state.logPinned = false;
+      state.logScrollGuardUntil = 0;
+    }
+  });
+}
 
 function appendLog(text, level, source, timeOverride) {
   const logs = $('#logs');
@@ -172,8 +248,7 @@ function appendLog(text, level, source, timeOverride) {
   logs.appendChild(line);
   while (logs.children.length > 500) logs.removeChild(logs.firstChild);
   updateLogCount();
-  const nearBottom = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 80;
-  if (nearBottom) logs.scrollTop = logs.scrollHeight;
+  if (state.logPinned) queueLogFollow();
 }
 
 function updateLogCount() {
@@ -188,6 +263,7 @@ function applyLogFilter() {
     line.hidden = (LOG_RANK[line.dataset.level || 'info'] || 0) < threshold;
   });
   updateLogCount();
+  if (state.logPinned) queueLogFollow();
 }
 
 async function copyText(text) {
@@ -5408,10 +5484,13 @@ function bindUI() {
   $('#btnOpenExport').addEventListener('click', () =>
     api('/api/open', { kind: 'export' }).catch((e) => toast(e.message, 'err')));
 
+  bindLogScroll();
   $('#btnToggleConsole').addEventListener('click', () => {
     const consoleBox = $('#console');
     consoleBox.classList.toggle('collapsed');
-    $('#btnToggleConsole').textContent = consoleBox.classList.contains('collapsed') ? '展开' : '收起';
+    const collapsed = consoleBox.classList.contains('collapsed');
+    $('#btnToggleConsole').textContent = collapsed ? '展开' : '收起';
+    if (!collapsed && state.logPinned) scrollLogsToBottom($('#logs'), false);
   });
   $('#logFilter').addEventListener('change', (event) => {
     state.logFilter = event.target.value;
@@ -5445,6 +5524,12 @@ function bindUI() {
   });
   $('#btnClearLog').addEventListener('click', () => {
     $('#logs').innerHTML = '';
+    state.logPinned = true;
+    state.logScrollGuardUntil = 0;
+    if (logSmoothTimer) {
+      clearTimeout(logSmoothTimer);
+      logSmoothTimer = 0;
+    }
     updateLogCount();
   });
   $('#btnApplyLogLevel').addEventListener('click', applyLogLevel);

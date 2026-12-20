@@ -951,6 +951,7 @@ select option { background: #171a26; color: var(--text); }
 .console.collapsed .logs { display: none; }
 .logs {
   flex: 1; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px 12px 10px;
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11.5px;
