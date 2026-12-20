@@ -1059,6 +1059,10 @@ async function postComment() {
 
 function albumModalHtml(album) {
   const tags = (album.tags || []).map((tag) => '<i>' + esc(tag) + '</i>').join('');
+  const works = (album.works || []).map((name) =>
+    '<button class="linklike" type="button" data-search-work="' + esc(name) + '">' + esc(name) + '</button>').join('、');
+  const actors = (album.actors || []).map((name) =>
+    '<button class="linklike" type="button" data-search-actor="' + esc(name) + '">' + esc(name) + '</button>').join('、');
   const cacheHint = album.stale
     ? '<div class="meta">显示缓存，正在后台校验…</div>'
     : (album.memory_hit ? '<div class="meta">来自记忆缓存</div>' : '');
@@ -1076,8 +1080,8 @@ function albumModalHtml(album) {
     '<div class="detail-row"><span>章节</span><b>' + album.episodes + '</b></div>' +
     '<div class="detail-row"><span>发布</span><b>' + esc(album.pub_date) + '</b></div>' +
     '<div class="detail-row"><span>观看</span><b>' + esc(album.views) + '　喜欢 ' + esc(album.likes) + '</b></div>' +
-    (album.works && album.works.length ? '<div class="detail-row"><span>作品</span><b>' + esc(album.works.join('、')) + '</b></div>' : '') +
-    (album.actors && album.actors.length ? '<div class="detail-row"><span>角色</span><b>' + esc(album.actors.join('、')) + '</b></div>' : '') +
+    (works ? '<div class="detail-row"><span>作品</span><b>' + works + '</b></div>' : '') +
+    (actors ? '<div class="detail-row"><span>角色</span><b>' + actors + '</b></div>' : '') +
     '<div class="modal-actions">' +
       '<button class="btn ghost" onclick="refreshAlbumDetail(\'' + esc(album.id) + '\')">刷新详情</button>' +
       '<button class="btn ghost" onclick="closeModal()">关闭</button>' +
@@ -1190,7 +1194,7 @@ async function enrichLibraryDetail(item, requestSeq) {
   }
 }
 
-/* 从库详情跳到搜索：TAG → 标签维度，作者 → 作者维度。 */
+/* 从详情跳到搜索：TAG/作者/作品/角色 → 对应搜索维度。 */
 function jumpSearch(type, value) {
   const query = String(value || '').trim();
   if (!query) return;
@@ -5080,7 +5084,7 @@ function bindUI() {
     if (state.recommend) renderRecommend();
   });
 
-  /* 库详情弹窗：作者 / TAG / 阅读 / 打开目录 / 联网补全，全部事件委托。 */
+  /* 详情弹窗：作者 / TAG / 作品 / 角色 / 阅读 / 打开目录 / 联网补全，全部事件委托。 */
   $('#modalContent').addEventListener('click', (event) => {
     const cover = event.target.closest('.modal-cover-img');
     if (cover && cover.dataset.coverId) {
@@ -5102,6 +5106,10 @@ function bindUI() {
     if (tag) { jumpSearch('tag', tag.dataset.searchTag); return; }
     const author = event.target.closest('[data-search-author]');
     if (author) { jumpSearch('author', author.dataset.searchAuthor); return; }
+    const work = event.target.closest('[data-search-work]');
+    if (work) { jumpSearch('work', work.dataset.searchWork); return; }
+    const actor = event.target.closest('[data-search-actor]');
+    if (actor) { jumpSearch('actor', actor.dataset.searchActor); return; }
     const read = event.target.closest('[data-lib-read]');
     if (read) { closeModal(); openReader(read.dataset.libRead); return; }
     const open = event.target.closest('[data-lib-open]');

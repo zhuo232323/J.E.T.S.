@@ -6,6 +6,22 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.1] - 2026-12-20
+
+### Summary
+
+作品详情弹窗里的「作品」「角色」现在可以点击，直接跳到搜索页按对应维度搜同类作品。
+
+### Changed
+
+- `hud\web\app.js`：`albumModalHtml()` 将作品、角色渲染为可点击按钮（`data-search-work` / `data-search-actor`），
+  弹窗事件委托复用 `jumpSearch()`，分别切到「作品 / 角色」搜索维度。
+
+### Tests
+
+- 新增 `tests/manual/test_album_detail_ui.js`：作品/角色按钮渲染与转义、空字段不渲染、作品/角色跳转维度、
+  弹窗点击委托。
+
 ## [2.6.0] - 2026-12-09
 
 ### Summary
