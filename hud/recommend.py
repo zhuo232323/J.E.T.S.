@@ -112,11 +112,12 @@ def _candidate_text(cand):
                      " ".join(_clean_list(cand.get("tags")))])
 
 
-def rank(profile, groups, library_ids=(), limit=36):
+def rank(profile, groups, library_ids=(), limit=36, exclude_ids=()):
     """给候选打分并排序。
 
     groups: [{"kind": "tag"|"author", "value": "...", "items": [候选, ...]}, ...]
     候选字段：id/title/author/tags/category/sub_category。
+    exclude_ids: 上一批已经推荐过的本子，优先排到后面，让「换一批」能换新。
     """
     limit = max(1, int(limit or 36))
     tag_w = {t["name"]: t["weight"] for t in (profile.get("tags") or [])}
@@ -184,10 +185,16 @@ def rank(profile, groups, library_ids=(), limit=36):
             per_author[author] = per_author.get(author, 0) + 1
         capped.append(row)
     items = capped + overflow
+    if exclude_ids:
+        # 「换一批」：上一批出过的排到后面，不够时才回填，避免整批不动。
+        blocked = {str(x) for x in exclude_ids}
+        fresh = [row for row in items if row["id"] not in blocked]
+        stale = [row for row in items if row["id"] in blocked]
+        items = fresh + stale
     return items[:limit]
 
 
-def rank_local(profile, albums, library_ids=(), limit=36):
+def rank_local(profile, albums, library_ids=(), limit=36, exclude_ids=()):
     """离线兜底：从记忆里「看过但没入库」的本子里挑相似度高的。"""
     candidates = []
     for meta in albums or []:
@@ -203,7 +210,7 @@ def rank_local(profile, albums, library_ids=(), limit=36):
         })
     items = rank(profile, [{"kind": "memory", "value": "本地记忆",
                             "items": candidates}],
-                 library_ids=library_ids, limit=limit)
+                 library_ids=library_ids, limit=limit, exclude_ids=exclude_ids)
     for item in items:
         item["reason"] = "你浏览过 · " + item["reason"] if item["reason"] else "你浏览过"
     return items

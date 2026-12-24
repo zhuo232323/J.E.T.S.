@@ -6,6 +6,34 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.3] - 2026-12-24
+
+### Summary
+
+推荐页的「换一批」现在真的会换新：修复了常驻进程里搜索客户端缓存导致候选池永远不变的问题，
+并让「换一批」优先避开上一批出过的本子；首次加载较慢时点「换一批」也不会再被静默吞掉。
+
+### Fixed
+
+- `hud\core.py`：推荐改用独立的轻量搜索客户端（`_recommend_http()` 每次按 `option.yml` 的修改时间重建，
+  `new_jm_client(cache=False)`），不再复用带 `client.cache=True` 的封面客户端。此前常驻进程里
+  `search_*` 结果被永久缓存，「换一批」的随机翻页永远命中同一批缓存，候选池恒定不变。
+- `hud\core.py`：`_recommend_fetch(profile, turn=0)` 的页码改为按 `((turn + index) % 5) + 1` 在 1..5 页之间
+  轮转（原来 `random.randint(1, 3)` 只在 3 个固定页面里打转且受缓存锁死）；`recommend(force=True)` 递增
+  `_recommend_turn` 并记住上一批的 id（`_recommend_last_ids`，最多 200 条）。
+- `hud\recommend.py`：`rank()` / `rank_local()` 新增 `exclude_ids` 参数，上一批出过的本子在排序后挪到后面、
+  候选不够时再回填，避免「换一批」整批不动。
+- `hud\web\app.js`：`loadRecommend(force)` 在 `state.recommendBusy` 时只有「换一批」（`force`）仍会发新请求
+  （原来忙时直接 `return`，首次加载慢时点「换一批」没有反应）；请求期间禁用 `#btnRecRefresh`，结束恢复。
+
+### Tests
+
+- `tests/manual/test_recommend.py`：新增 `exclude_ids` 用例（避开上一批、全排除时回填、不传时排序不变）。
+- `tests/manual/test_recommend_core.py`：新增 `RotatingClient` 桩，验证连续两次「换一批」结果不同且换了页；
+  验证推荐客户端 `cache=False`（不命中缓存）。
+- `tests/manual/test_recommend_ui.js`：新增忙时点「换一批」会再发 `/api/recommend?refresh=1` 且按钮恢复。
+- 全量回归：`102` 个用例（77 Python + 25 JS）全部通过；`node --check`、`check_html.py`、AST 检查通过。
+
 ## [2.6.2] - 2026-12-20
 
 ### Summary

@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import platform
-import random
 import re
 import shutil
 import socket
@@ -813,6 +812,14 @@ class HudApp:
         # 推荐结果在内存里放 30 分钟：画像和候选都从记忆/站内来，没必要每次点开都重算。
         self._recommend_lock = threading.RLock()
         self._recommend_cache = None
+        # 推荐要能「换一批」：搜索客户端不能复用带缓存的封面客户端（见 _recommend_http）。
+        self._recommend_client = None
+        self._recommend_client_mtime = 0
+        self._recommend_client_lock = threading.RLock()
+        # 每次「换一批」递增 turn 用来错开翻页，并记下上一批出过的本子，
+        # 下一批优先换新血。
+        self._recommend_turn = 0
+        self._recommend_last_ids = []
         # 文件树修复是离线重操作：扫描 + 执行共用一把锁，避免两个窗口同时动文件。
         self._treefix_lock = threading.RLock()
         # 发评论必须走网页端客户端，和上面取封面/详情用的 API 客户端分开建。
@@ -1532,9 +1539,23 @@ class HudApp:
     # ---------- 推荐
 
     def _recommend_http(self):
-        # 推荐是锦上添花，复用封面用的轻客户端：只试 1 次、超时 5 秒，
-        # 不能像主客户端那样跨域名重试，把请求线程占上几十秒。
-        return self._cover_http()
+        # 推荐是锦上添花，用独立的轻量客户端：只试 1 次、超时 5 秒。
+        # 关键是 cache=False：默认 client.cache=True 会把 search 结果永久缓存在
+        # client 里，常驻进程里「换一批」随机翻页全部命中缓存，候选池永远
+        # 不变，也就换不出新本子。
+        with self._recommend_client_lock:
+            mtime = OPTION_PATH.stat().st_mtime if OPTION_PATH.exists() else 0
+            if self._recommend_client is None or mtime != self._recommend_client_mtime:
+                option = self.option().copy_option()
+                option.client.retry_times = 1
+                client = net_ext.wrap_client(option.new_jm_client(cache=False))
+                try:
+                    client.postman.meta_data["timeout"] = 5
+                except Exception:  # noqa: BLE001
+                    pass
+                self._recommend_client = client
+                self._recommend_client_mtime = mtime
+            return self._recommend_client
 
     def _recommend_profile(self):
         """用「已入库 + 记忆里有 TAG」的本子算画像。"""
@@ -1579,16 +1600,24 @@ class HudApp:
             "sub_category": _title(sub),
         }
 
-    def _recommend_fetch(self, profile):
-        """按画像取候选：前 4 个 TAG + 前 2 个作者，各取一页。"""
+    def _recommend_fetch(self, profile, turn=0):
+        """按画像取候选：前 4 个 TAG + 前 2 个作者，各取一页。
+
+        turn 是「换一批」次数：每个来源的页码按 (turn + 序号) 轮转，
+        让每次刷新都换到不同的页，而不是每次随机撞同一页。
+        """
         client = self._recommend_http()
         groups, errors = [], []
         plan = [("tag", row["name"]) for row in (profile.get("tags") or [])[:4]]
         plan += [("author", row["name"]) for row in (profile.get("authors") or [])[:2]]
-        for kind, value in plan:
+        try:
+            turn = int(turn or 0)
+        except (TypeError, ValueError):
+            turn = 0
+        for index, (kind, value) in enumerate(plan):
             try:
-                # 每次换一批随机翻一页（前 3 页），否则缓存失效后还是同一批结果。
-                page_no = random.randint(1, 3)
+                # 页码在 1..5 之间轮转，并叠加序号，避免所有来源永远同一页。
+                page_no = ((turn + index) % 5) + 1
                 page_obj = jmsearch.fetch_search_page(
                     client, kind, value, page_no, "mr", "a", "0", None)
                 items = []
@@ -1629,8 +1658,16 @@ class HudApp:
                 data = dict(cache["data"])
                 data["cached"] = True
                 return data
-        groups, errors = self._recommend_fetch(profile)
-        items = recommend_book.rank(profile, groups, list(mapping), limit=limit)
+            turn = int(getattr(self, "_recommend_turn", 0) or 0)
+            if force:
+                turn += 1
+                self._recommend_turn = turn
+            last_ids = list(getattr(self, "_recommend_last_ids", []) or [])
+        # 「换一批」时避开上一批出过的本子；候选不够时 rank 会自动回填。
+        exclude_ids = set(last_ids) if force else set()
+        groups, errors = self._recommend_fetch(profile, turn)
+        items = recommend_book.rank(profile, groups, list(mapping), limit=limit,
+                                    exclude_ids=exclude_ids)
         offline = False
         if not items:
             # 站内全失败或候选都被排除了：退到记忆里「看过但没入库」的本子。
@@ -1643,7 +1680,13 @@ class HudApp:
                 except Exception:  # noqa: BLE001
                     albums = []
             items = recommend_book.rank_local(profile, albums, list(mapping),
-                                              limit=limit)
+                                              limit=limit,
+                                              exclude_ids=exclude_ids)
+        if items:
+            # 记下这一批出过的本子，下次「换一批」优先避开它们。
+            with self._recommend_lock:
+                self._recommend_last_ids = [str(row.get("id") or "") for row in items
+                                            if row.get("id")][:200]
         profile["categories"] = recommend_book.summarize_categories(items)
         data = {"ok": True, "need_tags": False, "offline": offline,
                 "online": bool(groups), "profile": profile, "items": items,

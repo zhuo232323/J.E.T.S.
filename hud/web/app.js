@@ -2057,9 +2057,13 @@ function renderRecommend() {
 }
 
 async function loadRecommend(force) {
-  if (state.recommendBusy) return;
+  // 首次加载可能等十几秒；这期间点「换一批」也要立刻换新请求，不能静默吞掉。
+  if (state.recommendBusy && !force) return;
   state.recommendBusy = true;
+  const refreshBtn = $('#btnRecRefresh');
+  if (refreshBtn) refreshBtn.disabled = true;
   if (!state.recommend) $('#recMeta').textContent = '正在按本地库画像搜索…';
+  else if (force) $('#recMeta').textContent = '正在换一批…';
   const seq = ++state.recommendSeq;
   try {
     const result = await api('/api/recommend' + (force ? '?refresh=1' : ''));
@@ -2079,7 +2083,10 @@ async function loadRecommend(force) {
       toast('推荐刷新失败：' + e.message, 'err');
     }
   } finally {
-    if (seq === state.recommendSeq) state.recommendBusy = false;
+    if (seq === state.recommendSeq) {
+      state.recommendBusy = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
   }
 }
 
