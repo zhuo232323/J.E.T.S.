@@ -1,0 +1,362 @@
+# -*- coding: utf-8 -*-
+"""独立的视频解析缓存与单工作线程下载队列。"""
+import http.client
+import ipaddress
+import logging
+import os
+import re
+import socket
+import ssl
+import tempfile
+import threading
+import time
+from collections import OrderedDict, deque
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from uuid import uuid4
+
+from . import hanime
+
+LOG = logging.getLogger("jmhud.video")
+NETWORK_TIMEOUT = 12
+DOWNLOAD_SECONDS = 4 * 60 * 60
+MAX_VIDEO_BYTES = 8 * 1024**3
+MAX_PENDING = 12
+MAX_HISTORY = 50
+MAX_INSPECTS = 2
+CACHE_SIZE = 32
+CACHE_SECONDS = 10 * 60
+CHUNK_SIZE = 128 * 1024
+REDIRECT_CODES = {301, 302, 303, 307, 308}
+TERMINAL = {"completed", "failed", "cancelled"}
+_BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+
+
+class VideoError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _public_ip(value):
+    address = ipaddress.ip_address(value)
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    return address.is_global and not address.is_multicast and not address.is_reserved
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    """TLS 仍验源主机名，但 TCP 只连接已经校验的地址。"""
+
+    def connect(self):
+        results = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        if not results or any(not _public_ip(item[4][0]) for item in results):
+            raise VideoError("媒体地址未解析到公网")
+        deadline = time.monotonic() + self.timeout
+        for family, socktype, proto, _, address in results:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sock = socket.socket(family, socktype, proto)
+            try:
+                sock.settimeout(remaining)
+                sock.connect(address)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.sock.settimeout(self.timeout)
+                return
+            except ssl.SSLError:
+                sock.close()
+                raise
+            except OSError:
+                sock.close()
+        raise OSError("无法连接媒体服务")
+
+
+@contextmanager
+def _open_media(url, watch_url, check):
+    """不用代理，不把 cookies/认证头送给 CDN；每跳都先检查再连接。"""
+    for hop in range(5):
+        check()
+        parts = urlsplit(hanime.validate_media_url(url))
+        conn = _PublicHTTPSConnection(parts.hostname, parts.port or 443,
+                                      timeout=NETWORK_TIMEOUT)
+        try:
+            target = parts.path or "/"
+            if parts.query:
+                target += "?" + parts.query
+            conn.request("GET", target, headers={
+                "Referer": watch_url,
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "video/mp4, application/octet-stream",
+                "Accept-Encoding": "identity",
+                "Connection": "close",
+            })
+            with conn.getresponse() as response:
+                if response.status in REDIRECT_CODES:
+                    location = response.getheader("Location")
+                    if not location or hop == 4:
+                        raise VideoError("媒体重定向无效或过多")
+                    url = urljoin(parts.geturl(), location)
+                    continue
+                if response.status != 200:
+                    raise VideoError("媒体服务返回 HTTP %d" % response.status)
+                yield response
+                return
+        finally:
+            conn.close()
+
+
+def _filename(title, video_id, source_index):
+    # 限制 Unicode 路径长度，并防 Windows 设备名、绝对路径、数据流和路径穿越。
+    title = _BAD_NAME.sub("_", title)
+    title = re.sub(r"[\ud800-\udfff]", "_", title).strip(" .")[:60].rstrip(" .")
+    return "H1-%s-%s%s.mp4" % (video_id, title or "video",
+                              "-%d" % (source_index + 1) if source_index else "")
+
+
+class VideoJobs:
+    def __init__(self, output_dir, *, inspect=None, open_media=None):
+        self.output_dir = Path(output_dir).absolute()
+        self._inspect = inspect or hanime.inspect
+        self._open_media = open_media or _open_media
+        self._inspect_slots = threading.BoundedSemaphore(MAX_INSPECTS)
+        self._lock = threading.Condition()
+        self._cache = OrderedDict()
+        self._jobs = OrderedDict()
+        self._inputs = {}
+        self._pending = deque()
+        self._thread = None
+        self._closed = False
+
+    def inspect(self, url):
+        url = hanime.validate_watch_url(url)
+        with self._lock:
+            if self._closed:
+                raise VideoError("视频模块已停止", 503)
+            cached = self._cache.get(url)
+            if cached and time.monotonic() < cached[0]:
+                self._cache.move_to_end(url)
+                return self._details(url, *cached[1:])
+        if not self._inspect_slots.acquire(blocking=False):
+            raise VideoError("正在解析其他视频，请稍后重试", 429)
+        try:
+            data = self._inspect(url)
+        except OSError as exc:
+            raise VideoError("无法连接视频页面", 502) from exc
+        finally:
+            self._inspect_slots.release()
+        video_id = str(data["id"])
+        if not re.fullmatch(r"[0-9]{1,30}", video_id):
+            raise VideoError("视频编号无效")
+        title = (str(data["title"]) or "视频 " + video_id)[:200]
+        sources = OrderedDict()
+        for item in data["sources"][:16]:
+            media = hanime.validate_media_url(item["url"])
+            key = uuid4().hex
+            label = str(item.get("label") or "MP4")[:60]
+            sources[key] = (label, media)
+        if not sources:
+            raise VideoError("未找到可下载的视频")
+        with self._lock:
+            if self._closed:
+                raise VideoError("视频模块已停止", 503)
+            # 两次并行解析同一地址时保留先发布的选项 ID，避免前端刚收到就过期。
+            cached = self._cache.get(url)
+            if not cached or time.monotonic() >= cached[0]:
+                cached = (time.monotonic() + CACHE_SECONDS, video_id, title, sources)
+                self._cache[url] = cached
+            self._cache.move_to_end(url)
+            while len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
+            return self._details(url, *cached[1:])
+
+    @staticmethod
+    def _details(url, video_id, title, sources):
+        return {"id": video_id, "url": url, "title": title,
+                "sources": [{"id": key, "label": item[0]}
+                            for key, item in sources.items()]}
+
+    def snapshot(self):
+        with self._lock:
+            return {"output_dir": str(self.output_dir),
+                    "jobs": [dict(job) for job in reversed(self._jobs.values())]}
+
+    def submit(self, url, source_id):
+        url = hanime.validate_watch_url(url)
+        if not isinstance(source_id, str):
+            raise VideoError("请选择视频源")
+        with self._lock:
+            if self._closed:
+                raise VideoError("视频模块已停止", 503)
+            cached = self._cache.get(url)
+            if not cached or time.monotonic() >= cached[0] or source_id not in cached[3]:
+                raise VideoError("视频源已失效，请重新解析", 409)
+            _, video_id, title, sources = cached
+            label, media = sources[source_id]
+            filename = _filename(title, video_id, list(sources).index(source_id))
+            if any(job["status"] not in TERMINAL and job["filename"] == filename
+                   for job in self._jobs.values()):
+                raise VideoError("此视频已有下载任务", 409)
+            if (self.output_dir / filename).exists():
+                raise VideoError("同名视频文件已存在，不会覆盖", 409)
+            if len(self._inputs) >= MAX_PENDING:
+                raise VideoError("视频下载队列已满，请稍后重试", 429)
+            ident = uuid4().hex
+            job = {"id": ident, "url": url, "title": title, "label": label,
+                   "status": "queued", "bytes_downloaded": 0, "total_bytes": None,
+                   "error": "", "filename": filename}
+            self._jobs[ident] = job
+            self._inputs[ident] = media
+            self._pending.append(ident)
+            while len(self._jobs) > MAX_HISTORY:
+                oldest = next(key for key, old in self._jobs.items() if old["status"] in TERMINAL)
+                del self._jobs[oldest]
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._worker, name="video-download", daemon=True)
+                self._thread.start()
+            self._lock.notify()
+            return dict(job)
+
+    def cancel(self, ident):
+        with self._lock:
+            if not isinstance(ident, str) or ident not in self._jobs:
+                raise VideoError("视频任务不存在", 404)
+            self._cancel_locked(ident)
+            return dict(self._jobs[ident])
+
+    def _cancel_locked(self, ident):
+        job = self._jobs[ident]
+        if job["status"] == "queued":
+            job["status"] = "cancelled"
+            self._pending.remove(ident)
+            del self._inputs[ident]
+        elif job["status"] == "downloading":
+            job["status"] = "cancelling"
+
+    def stop(self):
+        with self._lock:
+            self._closed = True
+            for ident in list(self._inputs):
+                self._cancel_locked(ident)
+            self._cache.clear()
+            self._lock.notify_all()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1)
+
+    def _worker(self):
+        while True:
+            with self._lock:
+                self._lock.wait_for(lambda: self._closed or bool(self._pending))
+                if self._closed:
+                    return
+                ident = self._pending.popleft()
+                job = self._jobs[ident]
+                job["status"] = "downloading"
+                media = self._inputs[ident]
+            error = ""
+            try:
+                self._download(job, media)
+            except _Cancelled:
+                pass
+            except (VideoError, hanime.HanimeError) as exc:
+                error = str(exc)
+            except FileExistsError:
+                error = "同名视频文件已存在，不会覆盖"
+            except (OSError, http.client.HTTPException):
+                error = "视频下载或保存失败，请检查网络和输出目录"
+            except Exception as exc:  # 不记录包含媒体令牌的底层异常文本
+                LOG.error("视频任务 %s 异常：%s", ident, type(exc).__name__)
+                error = "视频下载失败"
+            finally:
+                with self._lock:
+                    if job["status"] == "cancelling":
+                        job["status"] = "cancelled"
+                    elif job["status"] != "completed":
+                        job.update(status="failed", error=error or "视频下载未完成")
+                    del self._inputs[ident]
+
+    def _download(self, job, media):
+        deadline = time.monotonic() + DOWNLOAD_SECONDS
+
+        def check():
+            with self._lock:
+                if job["status"] == "cancelling":
+                    raise _Cancelled()
+            if time.monotonic() >= deadline:
+                raise VideoError("视频下载超时")
+
+        check()
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        if self.output_dir.resolve() != self.output_dir:
+            raise VideoError("视频输出目录不能通过符号链接或目录联接重定向")
+        destination = self.output_dir / job["filename"]
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(destination)
+        temp = None
+        try:
+            with self._open_media(media, job["url"], check) as response:
+                content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if content_type not in ("video/mp4", "application/mp4", "application/octet-stream", ""):
+                    raise VideoError("媒体响应不是 MP4 视频")
+                if (response.getheader("Content-Encoding") or "identity").lower() != "identity":
+                    raise VideoError("不支持压缩编码的视频响应")
+                raw_length = response.getheader("Content-Length")
+                total = None
+                if raw_length is not None:
+                    if not re.fullmatch(r"[0-9]{1,20}", raw_length):
+                        raise VideoError("视频长度无效")
+                    total = int(raw_length)
+                    if total < 12 or total > MAX_VIDEO_BYTES:
+                        raise VideoError("视频长度无效或超过大小上限")
+                with self._lock:
+                    job["total_bytes"] = total
+                header = b""
+                while len(header) < 12:
+                    check()
+                    data = response.read1(12 - len(header))
+                    if not data:
+                        break
+                    header += data
+                if len(header) != 12 or header[4:8] != b"ftyp":
+                    raise VideoError("媒体内容不是可识别的 MP4 视频")
+                with tempfile.NamedTemporaryFile(dir=self.output_dir, prefix=".video-",
+                                                suffix=".part", delete=False) as stream:
+                    temp = Path(stream.name)
+                    stream.write(header)
+                    count = len(header)
+                    while True:
+                        with self._lock:
+                            job["bytes_downloaded"] = count
+                        check()
+                        data = response.read1(CHUNK_SIZE)
+                        if not data:
+                            break
+                        count += len(data)
+                        if count > MAX_VIDEO_BYTES or (total is not None and count > total):
+                            raise VideoError("视频响应超过预期大小")
+                        stream.write(data)
+                    if total is not None and count != total:
+                        raise VideoError("下载不完整，已丢弃临时文件")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            with self._lock:
+                check()
+                # 同目录原子发布，绝不覆盖同时出现的目标文件。
+                if os.name == "nt":
+                    os.rename(temp, destination)
+                    temp = None
+                else:
+                    os.link(temp, destination)
+                job["status"] = "completed"
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    LOG.warning("无法清理视频任务 %s 的临时文件", job["id"])

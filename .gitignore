@@ -11,6 +11,8 @@
 # 真实配置里有 jmcomic 账号、cookies、代理地址；入库的只有 option.example.yml 模板
 /option.yml
 /option.yaml
+/KEY.txt
+/videos/
 option.yml.bak
 option.*.bak
 /*.local.yml

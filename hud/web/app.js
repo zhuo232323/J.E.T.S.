@@ -58,6 +58,8 @@ const state = {
   libraryGateTimer: null,
   picked: new Set(),
   task: null,
+  video: null,
+  videoJobs: [],
   compact: false,
   reader: { rel: null, album: null, pages: [], mode: 'scroll' },
   lastTaskState: null,
@@ -299,6 +301,7 @@ function switchTab(name) {
   if (target === 'library') { enterLibrary(); refreshRepairScan(); }
   if (target === 'recommend') loadRecommend(false);
   if (target === 'download') { refreshQueue(); loadSchedule(true); }
+  if (target === 'video') refreshVideoJobs();
   if (target === 'settings') switchSettingsGroup(state.settingsGroup);
   if (target === 'proxy') { refreshProxyStatus(); refreshVpn(true); }
   updateSearchFab();
@@ -2532,6 +2535,76 @@ function formatBytes(value) {
     index += 1;
   }
   return (index === 0 ? Math.round(size) : size.toFixed(1)) + ' ' + units[index];
+}
+
+function videoActive(job) { return job && ['queued', 'downloading', 'cancelling'].includes(job.status); }
+function videoStatusText(status) {
+  return ({ queued: '排队中…', downloading: '下载中…', cancelling: '正在取消…', completed: '下载完成', failed: '下载失败', cancelled: '已取消' })[status] || status || '状态未知';
+}
+function currentVideoJob() {
+  return state.videoJobs.find((job) => ['downloading', 'cancelling'].includes(job.status))
+    || state.videoJobs.find(videoActive) || state.videoJobs[0];
+}
+function renderVideoJobs(jobs) {
+  state.videoJobs = Array.isArray(jobs) ? jobs : [];
+  const job = currentVideoJob();
+  const card = $('#videoTaskCard');
+  const bar = $('#videoProgressBar');
+  $('#btnVideoCancel').disabled = !job || !['queued', 'downloading'].includes(job.status);
+  $('#videoTaskTitle').textContent = job ? (job.title || job.label || '视频任务') : '视频任务';
+  $('#videoTaskStatus').textContent = job ? videoStatusText(job.status) : '暂无下载任务。';
+  $('#videoTaskError').hidden = !job || !job.error;
+  $('#videoTaskError').textContent = job && job.error ? job.error : '';
+  $('#videoTaskOutput').hidden = !job || job.status !== 'completed';
+  $('#videoTaskOutput').textContent = job && job.status === 'completed' ? '已保存：' + (job.filename || '视频文件') : '';
+  const total = job && Number(job.total_bytes);
+  const known = Number.isFinite(total) && total > 0;
+  const pct = known ? Math.max(0, Math.min(100, Number(job.bytes_downloaded || 0) / total * 100)) : 0;
+  $('#videoProgress').hidden = !job || !videoActive(job);
+  bar.style.width = pct + '%';
+  bar.classList.toggle('indeterminate', !!job && videoActive(job) && !known);
+  $('#videoProgress').setAttribute('aria-valuenow', String(Math.round(pct)));
+  $('#videoTaskBytes').textContent = job ? formatBytes(job.bytes_downloaded || 0) + (known ? ' / ' + formatBytes(total) : '') : '';
+  $('#videoTaskPercent').textContent = known ? Math.round(pct) + '%' : (job && videoActive(job) ? '大小未知' : '');
+  card.className = 'card task-card' + (job && ['completed','failed','cancelled'].includes(job.status) ? ' state-' + (job.status === 'completed' ? 'success' : job.status) : '');
+}
+async function refreshVideoJobs() {
+  try { const data = await api('/api/video/jobs'); renderVideoJobs(data.jobs || []); }
+  catch (e) { $('#videoTaskStatus').textContent = '读取任务失败：' + e.message; }
+}
+async function inspectVideo() {
+  const url = $('#videoUrl').value.trim();
+  if (!url) { $('#videoMessage').hidden = false; $('#videoMessage').textContent = '请先粘贴 hanime1.me 影片链接。'; return; }
+  const button = $('#btnVideoResolve'); button.disabled = true;
+  $('#videoMessage').hidden = false; $('#videoMessage').textContent = '正在解析链接…';
+  $('#videoResult').hidden = true; state.video = null;
+  try {
+    const data = await api('/api/video/inspect', { url });
+    state.video = data.video;
+    $('#videoTitle').textContent = state.video.title || '影片';
+    $('#videoQuality').innerHTML = (state.video.sources || []).map((s) => '<option value="' + esc(s.id) + '">' + esc(s.label || s.id) + '</option>').join('');
+    $('#videoResult').hidden = !(state.video.sources || []).length;
+    $('#btnVideoStart').disabled = !(state.video.sources || []).length;
+    $('#videoMessage').textContent = (state.video.sources || []).length ? '解析完成，请选择可用画质。格式与内容以来源实际提供为准。' : '没有可用画质。';
+  } catch (e) { $('#videoMessage').textContent = '解析失败：' + e.message; $('#videoMessage').classList.add('warn'); }
+  finally { button.disabled = false; }
+}
+async function startVideoDownload() {
+  if (!state.video) return;
+  const button = $('#btnVideoStart'); button.disabled = true;
+  try {
+    const data = await api('/api/video/download', { url: state.video.url || $('#videoUrl').value.trim(), source_id: $('#videoQuality').value });
+    if (data.job) renderVideoJobs([data.job, ...state.videoJobs.filter((j) => j.id !== data.job.id)]);
+    toast('视频已加入下载队列', 'ok');
+  } catch (e) { $('#videoTaskError').hidden = false; $('#videoTaskError').textContent = '提交失败：' + e.message; }
+  finally { button.disabled = false; }
+}
+async function cancelVideoDownload() {
+  const job = currentVideoJob();
+  if (!job || !['queued', 'downloading'].includes(job.status)) return;
+  $('#btnVideoCancel').disabled = true;
+  try { const data = await api('/api/video/cancel', { id: job.id }); if (data.job) renderVideoJobs([data.job, ...state.videoJobs.filter((j) => j.id !== data.job.id)]); }
+  catch (e) { $('#videoTaskError').hidden = false; $('#videoTaskError').textContent = '取消失败：' + e.message; $('#btnVideoCancel').disabled = false; }
 }
 
 function openImportModal() {
@@ -5011,6 +5084,9 @@ function bindUI() {
   });
 
   $('#btnSearch').addEventListener('click', () => doSearch());
+  $('#videoForm').addEventListener('submit', (event) => { event.preventDefault(); inspectVideo(); });
+  $('#btnVideoStart').addEventListener('click', startVideoDownload);
+  $('#btnVideoCancel').addEventListener('click', cancelVideoDownload);
   $('#btnSearchForce').addEventListener('click', () => doSearch(true));
   $('#q').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') doSearch();
@@ -5603,6 +5679,7 @@ async function init() {
   setInterval(() => {
     if ($('#tab-proxy').classList.contains('active')) refreshVpn(false);
   }, 5000);
+  setInterval(() => { if ($('#tab-video').classList.contains('active')) refreshVideoJobs(); }, 1500);
 }
 
 init();

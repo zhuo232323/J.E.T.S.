@@ -6,6 +6,26 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.7.0] - 2026-12-24
+
+### Summary
+
+新增实验性「视频」页，沿用 2.6.3 的推荐刷新修复。
+
+### Added
+
+- 视频页接收 `https://hanime1.me/watch?v=数字`，从公开页面的 `video` / `source` 标签识别直链 MP4。支持独立排队、进度、取消，完成文件保存在 `videos/`，不会覆盖同名文件。
+- 不支持 HLS、登录或受保护的媒体；仅供下载有权保存的内容。真实站点连接超时，尚未验证其当前 HTML 与 CDN。
+
+### Changed
+
+- 工作流增加一次性 GitHub PAT 推送与清理规范；视频和凭据文件不纳入 Git。
+
+### Tests
+
+- 新增解析器合成页面、下载队列合成文件、HTTP 接口和前端视频页的离线测试。
+- 全量回归：79 个 Python 测试文件和 26 个 JavaScript 测试文件全部通过；HTML、JavaScript 语法和 Python AST 检查通过。
+
 ## [2.6.3] - 2026-12-24
 
 ### Summary

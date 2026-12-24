@@ -885,6 +885,21 @@ select option { background: #171a26; color: var(--text); }
 .task-card.state-success { border-color: rgba(107, 229, 200, 0.3); }
 .task-card.state-failed, .task-card.state-partial { border-color: rgba(255, 95, 109, 0.32); }
 
+.video-source { margin-top: 10px; }
+.video-result { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.video-result .section-title, .video-message, .video-task-heading { overflow-wrap: anywhere; }
+.video-options { flex-wrap: wrap; margin-top: 8px; }
+.video-options label, #videoTaskStatus { margin: 0; }
+#videoTaskStatus { margin-top: 4px; }
+.video-options select { max-width: 100%; }
+.video-message.warn { color: #ffb454; }
+
+@media (max-width: 440px) {
+  .tabs { padding: 0 6px; overflow-x: auto; }
+  .tab { flex: 0 0 auto; padding: 0 9px; white-space: nowrap; }
+  .tab::after { left: 8px; right: 8px; }
+}
+
 .queue-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .queue-item {
   display: flex; align-items: center; gap: 10px;

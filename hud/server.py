@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import core, logging_setup
+from .video_jobs import VideoError, VideoJobs
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -30,7 +31,7 @@ GET_PATHS = frozenset({
     "/api/library/tree-scan", "/api/library/tree-organize-scan",
     "/api/tags", "/api/download/queue", "/api/download/failures", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
-    "/api/comments", "/api/recommend",
+    "/api/comments", "/api/recommend", "/api/video/jobs",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
     "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
@@ -59,7 +60,7 @@ POST_PATHS = frozenset({
     "/api/library/append-ids", "/api/library/import/pick",
     "/api/library/import/scan", "/api/library/import/run", "/api/open",
     "/api/window", "/api/logs/open", "/api/logs/level", "/api/diagnostics",
-    "/api/postprocess",
+    "/api/postprocess", "/api/video/inspect", "/api/video/download", "/api/video/cancel",
 })
 
 # 这些资源取不到是常态（封面没缓存、缩略图源文件被移走、浏览器探测 favicon），
@@ -239,6 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_post(path, body)
         except BrokenPipeError:
             pass
+        except VideoError as e:
+            self._error(str(e), e.status)
         except (ValueError, core.VpnError) as e:
             self.logger.warning("请求参数错误 %s %s: %s", "POST", path, e)
             self._error(str(e), 400)
@@ -270,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_get(self, path, query):
         app = self.app
+        if path == "/api/video/jobs":
+            return self._json({"ok": True, **self.video_jobs.snapshot()})
         if path == "/api/status":
             return self._json(app.status())
         if path == "/api/events":
@@ -368,6 +373,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_post(self, path, body):
         app = self.app
+        if path == "/api/video/inspect":
+            return self._json({"ok": True, "video": self.video_jobs.inspect(body.get("url", ""))})
+        if path == "/api/video/download":
+            return self._json({"ok": True, "job": self.video_jobs.submit(
+                body.get("url", ""), body.get("source_id", ""))})
+        if path == "/api/video/cancel":
+            return self._json({"ok": True, "job": self.video_jobs.cancel(body.get("id", ""))})
         if path == "/api/search":
             return self._json({"ok": True, "data": app.search(
                 body.get("query", ""),
@@ -646,8 +658,9 @@ class _Httpd(ThreadingHTTPServer):
 
 
 class Server:
-    def __init__(self, app):
+    def __init__(self, app, *, video_jobs=None):
         self.app = app
+        self.video_jobs = video_jobs if video_jobs is not None else VideoJobs(core.ROOT / "videos")
         self.httpd = _Httpd(("127.0.0.1", 0), self._handler_class())
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
@@ -661,6 +674,7 @@ class Server:
             pass
 
         BoundHandler.app = app
+        BoundHandler.video_jobs = self.video_jobs
         return BoundHandler
 
     @property
@@ -668,6 +682,10 @@ class Server:
         return "http://127.0.0.1:%d/" % self.port
 
     def stop(self):
+        try:
+            self.video_jobs.stop()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.httpd.shutdown()
         except Exception:  # noqa: BLE001
