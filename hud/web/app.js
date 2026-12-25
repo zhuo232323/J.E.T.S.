@@ -60,6 +60,13 @@ const state = {
   task: null,
   video: null,
   videoJobs: [],
+  /* 搜索范围：jm = JM 漫画，hanime = H 站公开影片页面（共用搜索框与搜索按钮）。 */
+  searchScope: (() => {
+    try { return localStorage.getItem('jmhud.searchScope') === 'hanime' ? 'hanime' : 'jm'; }
+    catch (e) { return 'jm'; }
+  })(),
+  /* 当前打开的视频播放（「重试」时复用 URL 与标题）。 */
+  player: null,
   compact: false,
   reader: { rel: null, album: null, pages: [], mode: 'scroll' },
   lastTaskState: null,
@@ -291,8 +298,8 @@ async function copyText(text) {
 
 /* ---------------------------------------------------------------- Tab / 窗口 */
 
-/* 2.0.4 起「定时」并入下载页、「VPN」并入代理页；旧页签名仍然可用。 */
-const TAB_ALIAS = { schedule: 'download', vpn: 'proxy' };
+/* 2.0.4 起「定时」并入下载页、「VPN」并入代理页；2.8.0 起「视频」并入下载页，旧页签名仍然可用。 */
+const TAB_ALIAS = { schedule: 'download', vpn: 'proxy', video: 'download' };
 
 function switchTab(name) {
   const target = TAB_ALIAS[name] || name;
@@ -300,8 +307,7 @@ function switchTab(name) {
   $$('.panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'tab-' + target));
   if (target === 'library') { enterLibrary(); refreshRepairScan(); }
   if (target === 'recommend') loadRecommend(false);
-  if (target === 'download') { refreshQueue(); loadSchedule(true); }
-  if (target === 'video') refreshVideoJobs();
+  if (target === 'download') { refreshQueue(); loadSchedule(true); refreshVideoJobs(); }
   if (target === 'settings') switchSettingsGroup(state.settingsGroup);
   if (target === 'proxy') { refreshProxyStatus(); refreshVpn(true); }
   updateSearchFab();
@@ -539,6 +545,7 @@ async function refreshSearchResults() {
   const search = state.lastSearch;
   if (!search) return;
   if (search.mode === 'local') { await doLocalSearch(); return; }
+  if (search.mode === 'hanime') { await doHanimeSearch(true); return; }
   /* 刷新不换代次，但结果回来时要确认这一次搜索还「在场」。 */
   const seq = state.searchSeq;
   setSearchMeta(search.ranking ? '刷新榜单…' : '刷新当前页…');
@@ -584,7 +591,7 @@ async function doSearch(force = false) {
   switchTab('search');
   const panel = searchPanel();
   if (panel) panel.scrollTop = 0;
-  $$('.chip').forEach((chip) => chip.classList.remove('active'));
+  $$('#chips .chip').forEach((chip) => chip.classList.remove('active'));
   setSearchMeta(force ? '强制联网搜索中…' : '搜索中…');
   $('#searchResults').innerHTML = '';
   try {
@@ -641,8 +648,8 @@ async function doRanking(kind) {
   const panel = searchPanel();
   if (panel) panel.scrollTop = 0;
   state.translated.clear();
-  $$('.chip').forEach((chip) => chip.classList.remove('active'));
-  const active = $$('.chip').find((chip) => chip.dataset.rank === kind);
+  $$('#chips .chip').forEach((chip) => chip.classList.remove('active'));
+  const active = $$('#chips .chip').find((chip) => chip.dataset.rank === kind);
   if (active) active.classList.add('active');
   setSearchMeta('加载榜单…');
   $('#searchResults').innerHTML = '';
@@ -657,6 +664,187 @@ async function doRanking(kind) {
   } catch (e) {
     if (seq !== state.searchSeq) return;
     toast('榜单加载失败：' + e.message, 'err');
+  }
+}
+
+/* ---------------------------------------------------------------- H 站搜索 */
+/* 搜索页内置 hanime1.me 公开影片搜索：结果只来自公开页面，链接可复制，可加入
+   视频下载队列或直接同源流媒体播放；不绕过登录、付费、DRM 或访问限制。 */
+
+function applySearchScope() {
+  const hanime = state.searchScope === 'hanime';
+  ['#searchType', '#order', '#btnSearchForce', '#btnLocal', '#chips', '#tagChips'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.hidden = hanime;
+  });
+  $$('#searchScope .chip').forEach((chip) =>
+    chip.classList.toggle('active', chip.dataset.scope === state.searchScope));
+  const input = $('#q');
+  if (input) {
+    input.placeholder = hanime
+      ? '搜索 H 站影片关键词…（Ctrl+K）'
+      : '关键词 / 车号 / 作者 / TAG…（Ctrl+K）';
+  }
+}
+
+function setSearchScope(scope) {
+  const next = scope === 'hanime' ? 'hanime' : 'jm';
+  if (state.searchScope === next) { applySearchScope(); return; }
+  state.searchScope = next;
+  try { localStorage.setItem('jmhud.searchScope', next); } catch (e) { /* 存不了就算了 */ }
+  applySearchScope();
+  state.searchSeq += 1;
+  state.lastSearch = null;
+  state.picked.clear();
+  state.translated.clear();
+  const box = $('#searchResults');
+  box.innerHTML = '';
+  box.classList.remove('cards', 'video-list');
+  $('#pager').innerHTML = '';
+  $('#searchPickbar').hidden = true;
+  setSearchMeta(next === 'hanime'
+    ? '输入关键词搜索 H 站公开影片页面；结果里可以复制链接、播放或加入下载。'
+    : '输入关键词开始，也可以点上面的榜单。');
+  updateSearchFab();
+}
+
+/* 搜索按钮/回车按当前范围分派。 */
+function runSearch(force) {
+  return state.searchScope === 'hanime' ? doHanimeSearch(!!force) : doSearch(!!force);
+}
+
+function renderHanime() {
+  const search = state.lastSearch;
+  if (!search || search.mode !== 'hanime') return;
+  const data = search.data || {};
+  const items = data.results || [];
+  const box = $('#searchResults');
+  box.classList.remove('cards');
+  box.classList.add('video-list');
+  setSearchMeta('H 站 · ' + (data.query ? '“' + data.query + '” · ' : '') +
+    '第 ' + (search.page || 1) + ' 页 · ' + items.length + ' 条' +
+    (data.has_more ? '（还有下一页）' : ''));
+  $('#searchPickbar').hidden = true;
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">没有找到 H 站影片，换个关键词试试。</div>';
+    $('#pager').innerHTML = '';
+    updateSearchFab();
+    return;
+  }
+  box.innerHTML = items.map((item) => {
+    const thumb = item.thumbnail
+      ? '<img src="' + esc(item.thumbnail) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+      : '';
+    return '<div class="result video-card" data-video-url="' + esc(item.url || '') +
+      '" data-video-id="' + esc(item.id || '') + '" data-title="' + esc(item.title || '') + '">' +
+      '<div class="vthumb' + (item.thumbnail ? '' : ' missing') + '">' + thumb + '</div>' +
+      '<div class="body"><div class="title">' + esc(item.title || ('视频 ' + item.id)) + '</div>' +
+        '<div class="sub"><span class="aid">hanime1 · ' + esc(item.id || '') + '</span>' +
+        '<span class="vurl">' + esc(item.url || '') + '</span></div></div>' +
+      '<div class="ops">' +
+        '<button class="mini accent" data-vact="play" title="用同源短期令牌流媒体播放">播放</button>' +
+        '<button class="mini" data-vact="download" title="解析后加入视频下载队列">下载</button>' +
+        '<button class="mini" data-vact="copy" title="复制公开影片链接">复制链接</button>' +
+      '</div></div>';
+  }).join('');
+  const page = search.page || 1;
+  $('#pager').innerHTML = (page > 1 || data.has_more)
+    ? '<button class="btn ghost" data-vpage="' + (page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+      '<span class="meta" style="margin:0">第 ' + page + ' 页</span>' +
+      '<button class="btn ghost" data-vpage="' + (page + 1) + '"' + (!data.has_more ? ' disabled' : '') + '>下一页</button>'
+    : '';
+  updateSearchFab();
+}
+
+async function doHanimeSearch(force = false) {
+  const query = $('#q').value.trim();
+  if (!query) {
+    setSearchMeta('先输入要搜索的 H 站关键词。');
+    return;
+  }
+  const page = force && state.lastSearch && state.lastSearch.mode === 'hanime'
+    ? (state.lastSearch.page || 1) : 1;
+  const seq = ++state.searchSeq;
+  switchTab('search');
+  const panel = searchPanel();
+  if (panel) panel.scrollTop = 0;
+  setSearchMeta(force ? '刷新 H 站搜索结果…' : '搜索 H 站中…');
+  const box = $('#searchResults');
+  box.innerHTML = '';
+  box.classList.remove('cards');
+  box.classList.add('video-list');
+  $('#pager').innerHTML = '';
+  $('#searchPickbar').hidden = true;
+  try {
+    const result = await api('/api/hanime/search', { query, page, results: 20 }, 'POST', 60000);
+    if (seq !== state.searchSeq) return;
+    state.lastSearch = { mode: 'hanime', query, page, data: result.data || {} };
+    renderHanime();
+    if (force) toast('已刷新 H 站搜索结果');
+  } catch (e) {
+    if (seq !== state.searchSeq) return;
+    setSearchMeta('H 站搜索失败：' + e.message);
+    toast('H 站搜索失败：' + e.message, 'err');
+  }
+}
+
+async function gotoHanimePage(page) {
+  const search = state.lastSearch;
+  if (!search || search.mode !== 'hanime' || page < 1) return;
+  const seq = state.searchSeq;
+  setSearchMeta('翻页中…');
+  try {
+    const result = await api('/api/hanime/search', {
+      query: search.query, page, results: 20,
+    }, 'POST', 60000);
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
+    search.page = page;
+    search.data = result.data || {};
+    renderHanime();
+    const panel = searchPanel();
+    if (panel) panel.scrollTop = 0;
+  } catch (e) {
+    if (seq !== state.searchSeq || state.lastSearch !== search) return;
+    toast('翻页失败：' + e.message, 'err');
+  }
+}
+
+/* 结果里的「播放」：先解析（缓存 10 分钟），再换取同源短期播放令牌。
+   后端只回传 /api/video/stream?token=...，不把媒体 CDN 地址暴露给页面。 */
+async function playHanime(url, title) {
+  if (!url) return;
+  try {
+    const inspected = await api('/api/video/inspect', { url });
+    const video = inspected.video || {};
+    const sources = video.sources || [];
+    if (!sources.length) { toast('这个视频没有可直接播放的公开视频源', 'err'); return; }
+    state.player = { url: video.url || url, title: title || video.title || '视频' };
+    const meta = await api('/api/video/play?url=' + enc(state.player.url) +
+      '&source_id=' + enc(sources[0].id));
+    openPlayer(meta.stream_url, state.player.title, meta);
+  } catch (e) {
+    toast('无法播放：' + e.message, 'err');
+  }
+}
+
+/* 结果里的「下载」：解析后取第一个可用画质加入视频下载队列。 */
+async function queueHanimeDownload(url, title, button) {
+  if (!url) return;
+  if (button) { button.disabled = true; button.textContent = '加入中…'; }
+  try {
+    const inspected = await api('/api/video/inspect', { url });
+    const video = inspected.video || {};
+    const sources = video.sources || [];
+    if (!sources.length) throw new Error('没有可用画质');
+    const data = await api('/api/video/download', {
+      url: video.url || url, source_id: sources[0].id,
+    });
+    if (data.job) renderVideoJobs([data.job, ...state.videoJobs.filter((j) => j.id !== data.job.id)]);
+    toast('视频已加入下载队列', 'ok');
+  } catch (e) {
+    toast('加入下载失败：' + e.message, 'err');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '下载'; }
   }
 }
 
@@ -709,6 +897,7 @@ function renderOnline() {
   const coverEnabled = !!(state.cover && state.cover.enabled);
   /* 有封面时用和本地库一样的卡片网格：172px 起、3:4 封面，图片尺寸与库一致；
      封面关闭时保持原来的紧凑行，信息密度更高。 */
+  $('#searchResults').classList.remove('video-list');
   $('#searchResults').classList.toggle('cards', coverEnabled);
   if (!items.length) {
     $('#searchPickbar').hidden = true;
@@ -884,6 +1073,7 @@ function observeCovers(scope = '#searchResults') {
 
 function renderLocal() {
   const data = state.lastSearch.data;
+  $('#searchResults').classList.remove('cards', 'video-list');
   $('#searchPickbar').hidden = true;
   setSearchMeta('本地 · ' + data.base_dir + ' · 匹配 ' + data.count + ' 个目录');
   if (!data.items.length) {
@@ -1025,6 +1215,41 @@ function closeLightbox() {
   box.classList.add('hidden');
   const body = $('#lightboxBody');
   if (body) body.innerHTML = '';
+}
+
+/* ---------------------------------------------------------------- 视频播放 */
+/* 只播放后端签发的同源短期令牌流（/api/video/stream?token=...），不直接加载外部
+   媒体地址；令牌过期或源失效时点「重试」会重新解析并换取新令牌。 */
+function openPlayer(streamUrl, title, meta) {
+  const box = $('#player');
+  const video = $('#videoPlayer');
+  if (!box || !video || !streamUrl) return;
+  const info = meta || {};
+  $('#playerTitle').textContent = title || '视频播放';
+  $('#playerMeta').textContent = '公开视频源' + (info.label ? ' · ' + info.label : '') +
+    (info.expires_in ? ' · 播放令牌 ' + info.expires_in + ' 秒内有效，过期请点「重试」' : '');
+  video.src = streamUrl;
+  box.classList.remove('hidden');
+  const attempt = video.play();
+  if (attempt && attempt.catch) attempt.catch(() => { /* 用户需先点播放或自动播放被拦截 */ });
+}
+
+function closePlayer() {
+  const box = $('#player');
+  const video = $('#videoPlayer');
+  if (!box || !video) return;
+  try { video.pause(); } catch (e) { /* ignore */ }
+  video.removeAttribute('src');
+  try { video.load(); } catch (e) { /* ignore */ }
+  box.classList.add('hidden');
+}
+
+/* 重新解析并播放当前弹层里的视频（令牌过期/源失效后的「重试」）。 */
+async function retryPlayer() {
+  const current = state.player;
+  if (!current || !current.url) { closePlayer(); return; }
+  $('#playerMeta').textContent = '正在重新解析视频源…';
+  await playHanime(current.url, current.title || '');
 }
 
 /* ---------------------------------------------------------------- 评论 */
@@ -2578,6 +2803,8 @@ async function inspectVideo() {
   const button = $('#btnVideoResolve'); button.disabled = true;
   $('#videoMessage').hidden = false; $('#videoMessage').textContent = '正在解析链接…';
   $('#videoResult').hidden = true; state.video = null;
+  const playButton = $('#btnVideoPlay');
+  if (playButton) playButton.disabled = true;
   try {
     const data = await api('/api/video/inspect', { url });
     state.video = data.video;
@@ -2585,9 +2812,26 @@ async function inspectVideo() {
     $('#videoQuality').innerHTML = (state.video.sources || []).map((s) => '<option value="' + esc(s.id) + '">' + esc(s.label || s.id) + '</option>').join('');
     $('#videoResult').hidden = !(state.video.sources || []).length;
     $('#btnVideoStart').disabled = !(state.video.sources || []).length;
+    if (playButton) playButton.disabled = !(state.video.sources || []).length;
     $('#videoMessage').textContent = (state.video.sources || []).length ? '解析完成，请选择可用画质。格式与内容以来源实际提供为准。' : '没有可用画质。';
   } catch (e) { $('#videoMessage').textContent = '解析失败：' + e.message; $('#videoMessage').classList.add('warn'); }
   finally { button.disabled = false; }
+}
+
+/* 播放下载页里已解析出的视频（与搜索结果里的「播放」共用同一套短期令牌流）。 */
+async function playCurrentVideo() {
+  const video = state.video;
+  if (!video) return;
+  const sourceId = $('#videoQuality').value;
+  if (!sourceId) { toast('没有可播放的画质', 'err'); return; }
+  state.player = { url: video.url || $('#videoUrl').value.trim(), title: video.title || '视频' };
+  try {
+    const meta = await api('/api/video/play?url=' + enc(state.player.url) +
+      '&source_id=' + enc(sourceId));
+    openPlayer(meta.stream_url, state.player.title, meta);
+  } catch (e) {
+    toast('无法播放：' + e.message, 'err');
+  }
 }
 async function startVideoDownload() {
   if (!state.video) return;
@@ -5083,13 +5327,21 @@ function bindUI() {
       '<div class="detail-row"><span>' + esc(key) + '</span><b>' + esc(value) + '</b></div>').join(''));
   });
 
-  $('#btnSearch').addEventListener('click', () => doSearch());
+  $('#btnSearch').addEventListener('click', () => runSearch(false));
+  const scopeBox = $('#searchScope');
+  if (scopeBox) {
+    scopeBox.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-scope]');
+      if (chip) setSearchScope(chip.dataset.scope);
+    });
+  }
   $('#videoForm').addEventListener('submit', (event) => { event.preventDefault(); inspectVideo(); });
   $('#btnVideoStart').addEventListener('click', startVideoDownload);
+  $('#btnVideoPlay').addEventListener('click', playCurrentVideo);
   $('#btnVideoCancel').addEventListener('click', cancelVideoDownload);
   $('#btnSearchForce').addEventListener('click', () => doSearch(true));
   $('#q').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') doSearch();
+    if (event.key === 'Enter') runSearch(false);
   });
   $('#btnLocal').addEventListener('click', doLocalSearch);
   const btnFabRefresh = $('#btnFabRefresh');
@@ -5117,6 +5369,17 @@ function bindUI() {
   $('#chipLibrary').addEventListener('click', () => switchTab('library'));
 
   $('#searchResults').addEventListener('click', (event) => {
+    const videoButton = event.target.closest('[data-vact]');
+    if (videoButton) {
+      const videoRow = videoButton.closest('.result.video-card');
+      if (videoRow) {
+        const action = videoButton.dataset.vact;
+        if (action === 'play') playHanime(videoRow.dataset.videoUrl, videoRow.dataset.title || '');
+        if (action === 'download') queueHanimeDownload(videoRow.dataset.videoUrl, videoRow.dataset.title || '', videoButton);
+        if (action === 'copy') copyText(videoRow.dataset.videoUrl || '');
+      }
+      return;
+    }
     const cover = event.target.closest('.result .cover');
     const coverRow = cover ? cover.closest('.result') : null;
     if (coverRow && coverRow.dataset.id) {
@@ -5146,6 +5409,11 @@ function bindUI() {
   });
   $('#searchResults').addEventListener('load', (event) => {
     const img = event.target;
+    if (img.matches && img.matches('.vthumb img')) {
+      const vbox = img.closest('.vthumb');
+      if (vbox) vbox.classList.remove('missing');
+      return;
+    }
     if (!img.matches || !img.matches('.cover img')) return;
     img.classList.add('loaded');
     const box = img.closest('.cover');
@@ -5153,6 +5421,11 @@ function bindUI() {
   }, true);
   $('#searchResults').addEventListener('error', (event) => {
     const img = event.target;
+    if (img.matches && img.matches('.vthumb img')) {
+      const vbox = img.closest('.vthumb');
+      if (vbox) vbox.classList.add('missing');
+      return;
+    }
     if (!img.matches || !img.matches('.cover img')) return;
     const box = img.closest('.cover');
     if (box) box.classList.add('missing');
@@ -5164,6 +5437,8 @@ function bindUI() {
   $('#btnDownloadPicked').addEventListener('click', downloadPicked);
 
   $('#pager').addEventListener('click', (event) => {
+    const vbutton = event.target.closest('[data-vpage]');
+    if (vbutton && !vbutton.disabled) { gotoHanimePage(Number(vbutton.dataset.vpage)); return; }
     const button = event.target.closest('[data-page]');
     if (button && !button.disabled) gotoPage(Number(button.dataset.page));
   });
@@ -5643,12 +5918,22 @@ function bindUI() {
     if (img && img.dataset.orig) img.src = img.dataset.orig;
   });
 
+  $('#btnPlayerClose').addEventListener('click', closePlayer);
+  $('#btnPlayerRetry').addEventListener('click', retryPlayer);
+  $('#player').addEventListener('click', (event) => {
+    if (event.target === $('#player') || event.target.classList.contains('player-body')) closePlayer();
+  });
+  $('#videoPlayer').addEventListener('error', () => {
+    $('#playerMeta').textContent = '播放失败：视频源可能已过期或不可用，点「重试」重新解析，或关闭后重新播放。';
+  });
+
   document.addEventListener('keydown', (event) => {
     if (event.ctrlKey && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       $('#q').focus();
     }
     if (event.key === 'Escape') {
+      closePlayer();
       closeLightbox();
       closeModal();
       closeReader();
@@ -5658,6 +5943,7 @@ function bindUI() {
 
 async function init() {
   bindUI();
+  applySearchScope();
   try {
     const status = await api('/api/status');
     renderStatus(status);
@@ -5679,7 +5965,7 @@ async function init() {
   setInterval(() => {
     if ($('#tab-proxy').classList.contains('active')) refreshVpn(false);
   }, 5000);
-  setInterval(() => { if ($('#tab-video').classList.contains('active')) refreshVideoJobs(); }, 1500);
+  setInterval(() => { if ($('#tab-download').classList.contains('active')) refreshVideoJobs(); }, 1500);
 }
 
 init();

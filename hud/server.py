@@ -12,7 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import core, logging_setup
-from .video_jobs import VideoError, VideoJobs
+from .video_jobs import STREAM_CHUNK, VideoError, VideoJobs
+from .hanime_search import HanimeSearchError, search as hanime_search
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -31,7 +32,7 @@ GET_PATHS = frozenset({
     "/api/library/tree-scan", "/api/library/tree-organize-scan",
     "/api/tags", "/api/download/queue", "/api/download/failures", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
-    "/api/comments", "/api/recommend", "/api/video/jobs",
+    "/api/comments", "/api/recommend", "/api/video/jobs", "/api/video/play", "/api/video/stream",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
     "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
@@ -61,6 +62,7 @@ POST_PATHS = frozenset({
     "/api/library/import/scan", "/api/library/import/run", "/api/open",
     "/api/window", "/api/logs/open", "/api/logs/level", "/api/diagnostics",
     "/api/postprocess", "/api/video/inspect", "/api/video/download", "/api/video/cancel",
+    "/api/hanime/search",
 })
 
 # 这些资源取不到是常态（封面没缓存、缩略图源文件被移走、浏览器探测 favicon），
@@ -211,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path)
         except BrokenPipeError:
             pass
+        except VideoError as e:
+            self._error(str(e), e.status)
         except (ValueError, core.VpnError) as e:
             self.logger.warning("请求参数错误 %s %s: %s", "GET", path, e)
             self._error(str(e), 400)
@@ -271,10 +275,47 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(target, content_type)
         self._error("未找到", 404)
 
+    def _video_stream(self, query):
+        """用短期播放令牌输出同源 MP4 流，支持浏览器 Range 拖动。"""
+        token = query.get("token", "")
+        range_header = self.headers.get("Range")
+        stream = self.video_jobs.open_stream(token, range_header)
+        try:
+            status, headers, response = stream.__enter__()
+        except VideoError as exc:
+            return self._error(str(exc), exc.status)
+        self.close_connection = True
+        try:
+            self._status = status
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                while True:
+                    data = response.read1(STREAM_CHUNK)
+                    if not data:
+                        break
+                    self.wfile.write(data)
+            except Exception as exc:  # noqa: BLE001 - 响应头已发出，不能再回 JSON
+                if _client_gone(exc):
+                    self._status = 499
+                else:
+                    self.logger.warning("视频流中断: %s", type(exc).__name__)
+                    self._status = 502
+        finally:
+            stream.__exit__(None, None, None)
+
     def _api_get(self, path, query):
         app = self.app
+        if path == "/api/video/stream":
+            return self._video_stream(query)
         if path == "/api/video/jobs":
             return self._json({"ok": True, **self.video_jobs.snapshot()})
+        if path == "/api/video/play":
+            return self._json(self.video_jobs.play_metadata(
+                query.get("url", ""), query.get("source_id", "")))
         if path == "/api/status":
             return self._json(app.status())
         if path == "/api/events":
@@ -373,6 +414,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_post(self, path, body):
         app = self.app
+        if path == "/api/hanime/search":
+            try:
+                data = hanime_search(body.get("query", ""), body.get("page", 1),
+                                     body.get("results", 20))
+            except HanimeSearchError as exc:
+                return self._error(str(exc), 400)
+            return self._json({"ok": True, "data": data})
         if path == "/api/video/inspect":
             return self._json({"ok": True, "video": self.video_jobs.inspect(body.get("url", ""))})
         if path == "/api/video/download":

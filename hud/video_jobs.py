@@ -5,6 +5,7 @@ import ipaddress
 import logging
 import os
 import re
+import secrets
 import socket
 import ssl
 import tempfile
@@ -28,9 +29,16 @@ MAX_INSPECTS = 2
 CACHE_SIZE = 32
 CACHE_SECONDS = 10 * 60
 CHUNK_SIZE = 128 * 1024
+STREAM_CHUNK = 64 * 1024
+PLAY_TOKEN_SECONDS = 300
+MAX_PLAY_TOKENS = 32
+MAX_STREAMS = 3
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 TERMINAL = {"completed", "failed", "cancelled"}
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_PLAY_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,64}")
+_RANGE = re.compile(r"bytes=([0-9]{1,15})-([0-9]{0,15})")
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)")
 
 
 class VideoError(ValueError):
@@ -79,7 +87,7 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
 
 
 @contextmanager
-def _open_media(url, watch_url, check):
+def _open_media(url, watch_url, check, range_header=None):
     """不用代理，不把 cookies/认证头送给 CDN；每跳都先检查再连接。"""
     for hop in range(5):
         check()
@@ -90,13 +98,16 @@ def _open_media(url, watch_url, check):
             target = parts.path or "/"
             if parts.query:
                 target += "?" + parts.query
-            conn.request("GET", target, headers={
+            headers = {
                 "Referer": watch_url,
                 "User-Agent": "Mozilla/5.0",
                 "Accept": "video/mp4, application/octet-stream",
                 "Accept-Encoding": "identity",
                 "Connection": "close",
-            })
+            }
+            if range_header:
+                headers["Range"] = range_header
+            conn.request("GET", target, headers=headers)
             with conn.getresponse() as response:
                 if response.status in REDIRECT_CODES:
                     location = response.getheader("Location")
@@ -104,7 +115,8 @@ def _open_media(url, watch_url, check):
                         raise VideoError("媒体重定向无效或过多")
                     url = urljoin(parts.geturl(), location)
                     continue
-                if response.status != 200:
+                allowed = (200, 206) if range_header else (200,)
+                if response.status not in allowed:
                     raise VideoError("媒体服务返回 HTTP %d" % response.status)
                 yield response
                 return
@@ -121,13 +133,16 @@ def _filename(title, video_id, source_index):
 
 
 class VideoJobs:
-    def __init__(self, output_dir, *, inspect=None, open_media=None):
+    def __init__(self, output_dir, *, inspect=None, open_media=None, open_stream=None):
         self.output_dir = Path(output_dir).absolute()
         self._inspect = inspect or hanime.inspect
         self._open_media = open_media or _open_media
+        self._open_stream = open_stream or _open_media
         self._inspect_slots = threading.BoundedSemaphore(MAX_INSPECTS)
+        self._stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
         self._lock = threading.Condition()
         self._cache = OrderedDict()
+        self._plays = OrderedDict()
         self._jobs = OrderedDict()
         self._inputs = {}
         self._pending = deque()
@@ -223,6 +238,105 @@ class VideoJobs:
             self._lock.notify()
             return dict(job)
 
+    def play_metadata(self, url, source_id):
+        """为已解析的视频源签发短期同源播放令牌（不暴露 CDN 地址）。"""
+        url = hanime.validate_watch_url(url)
+        if not isinstance(source_id, str):
+            raise VideoError("请选择视频源")
+        with self._lock:
+            if self._closed:
+                raise VideoError("视频模块已停止", 503)
+            cached = self._cache.get(url)
+            if not cached or time.monotonic() >= cached[0] or source_id not in cached[3]:
+                raise VideoError("视频源已失效，请重新解析", 409)
+            label, media = cached[3][source_id]
+            now = time.monotonic()
+            for key in [key for key, entry in self._plays.items() if now >= entry[0]]:
+                self._plays.pop(key, None)
+            token = secrets.token_urlsafe(24)
+            ttl = min(PLAY_TOKEN_SECONDS, max(1, int(cached[0] - now)))
+            self._plays[token] = (now + ttl, url, media, label)
+            self._plays.move_to_end(token)
+            while len(self._plays) > MAX_PLAY_TOKENS:
+                self._plays.popitem(last=False)
+            return {
+                "playable": True,
+                "source_id": source_id,
+                "label": label,
+                "expires_in": ttl,
+                "stream_url": "/api/video/stream?token=" + token,
+            }
+
+    @contextmanager
+    def open_stream(self, token, range_header=None):
+        """用短期令牌打开同源 MP4 流；只回传经过校验的 200/206 响应。"""
+        if not isinstance(token, str) or not _PLAY_TOKEN.fullmatch(token):
+            raise VideoError("播放令牌无效", 403)
+        if range_header is not None:
+            range_header = str(range_header).strip()
+            match = _RANGE.fullmatch(range_header)
+            if not match or (match.group(2) and int(match.group(2)) < int(match.group(1))):
+                raise VideoError("不支持的 Range 请求", 416)
+        with self._lock:
+            if self._closed:
+                raise VideoError("视频模块已停止", 503)
+            entry = self._plays.get(token)
+            if not entry or time.monotonic() >= entry[0]:
+                self._plays.pop(token, None)
+                raise VideoError("播放令牌已失效，请重新解析", 403)
+            _, watch, media, _label = entry
+        if not self._stream_slots.acquire(blocking=False):
+            raise VideoError("同时播放的连接过多，请稍后重试", 429)
+        released = False
+
+        def release():
+            nonlocal released
+            if not released:
+                released = True
+                self._stream_slots.release()
+
+        def check():
+            with self._lock:
+                if self._closed:
+                    raise VideoError("视频模块已停止", 503)
+                current = self._plays.get(token)
+                if not current or time.monotonic() >= current[0]:
+                    raise VideoError("播放令牌已失效，请重新解析", 403)
+
+        try:
+            try:
+                with self._open_stream(media, watch, check, range_header=range_header) as response:
+                    status = int(getattr(response, "status", 200) or 200)
+                    content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    if content_type not in ("video/mp4", "application/mp4", "application/octet-stream", ""):
+                        raise VideoError("媒体响应不是 MP4 视频", 502)
+                    if (response.getheader("Content-Encoding") or "identity").lower() != "identity":
+                        raise VideoError("不支持压缩编码的视频响应", 502)
+                    headers = {"Content-Type": "video/mp4", "Cache-Control": "no-store",
+                               "Accept-Ranges": "bytes"}
+                    if status == 206:
+                        content_range = (response.getheader("Content-Range") or "").strip()
+                        match = _CONTENT_RANGE.fullmatch(content_range)
+                        if not match or int(match.group(2)) < int(match.group(1)):
+                            raise VideoError("媒体服务返回了无效的分段响应", 502)
+                        length = int(match.group(2)) - int(match.group(1)) + 1
+                        headers["Content-Range"] = content_range
+                        headers["Content-Length"] = str(length)
+                    else:
+                        raw_length = response.getheader("Content-Length")
+                        if raw_length is None or not re.fullmatch(r"[0-9]{1,20}", raw_length):
+                            raise VideoError("媒体服务未提供长度", 502)
+                        headers["Content-Length"] = raw_length
+                    yield status, headers, response
+            except VideoError:
+                raise
+            except hanime.HanimeError as exc:
+                raise VideoError("媒体地址无效", 502) from exc
+            except (OSError, http.client.HTTPException) as exc:
+                raise VideoError("无法连接媒体服务", 502) from exc
+        finally:
+            release()
+
     def cancel(self, ident):
         with self._lock:
             if not isinstance(ident, str) or ident not in self._jobs:
@@ -245,6 +359,7 @@ class VideoJobs:
             for ident in list(self._inputs):
                 self._cancel_locked(ident)
             self._cache.clear()
+            self._plays.clear()
             self._lock.notify_all()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=1)

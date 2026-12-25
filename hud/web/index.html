@@ -35,7 +35,6 @@
     <button class="tab" data-tab="recommend">推荐</button>
     <button class="tab" data-tab="library">库</button>
     <button class="tab" data-tab="download">下载</button>
-    <button class="tab" data-tab="video">视频</button>
     <button class="tab" data-tab="proxy">代理</button>
     <button class="tab" data-tab="settings">设置</button>
   </nav>
@@ -43,6 +42,11 @@
   <main class="main">
     <!-- 搜索 -->
     <section class="panel active" id="tab-search">
+      <!-- 搜索范围：JM 漫画 / H 站公开影片页面（共用输入框与搜索按钮） -->
+      <div class="chips search-scope" id="searchScope">
+        <button class="chip active" data-scope="jm" title="搜索 JMComic 漫画">JM 漫画</button>
+        <button class="chip" data-scope="hanime" title="搜索 hanime1.me 公开影片页面（仅公开内容）">H 站视频</button>
+      </div>
       <div class="searchbar">
         <input id="q" type="text" placeholder="关键词 / 车号 / 作者 / TAG…（Ctrl+K）" autocomplete="off" spellcheck="false">
         <select id="searchType" title="搜索维度">
@@ -220,6 +224,45 @@
         <div class="queue-list" id="queueList"></div>
       </div>
 
+      <div class="panel-divider"><span>H 站视频</span><i>公开影片解析、下载与流媒体播放</i></div>
+
+      <div class="card">
+        <div class="section-title">Hanime1 视频下载</div>
+        <form id="videoForm" class="downloadbar video-source">
+          <input id="videoUrl" type="text" inputmode="url" aria-label="Hanime1 影片链接" aria-describedby="videoSourceHint" placeholder="粘贴 hanime1.me 影片链接，或在搜索页「H 站视频」里直接搜索" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnVideoResolve" type="submit">解析链接</button>
+        </form>
+        <div class="hint" id="videoSourceHint">请粘贴影片播放页链接。可下载的画质和格式以解析结果为准；仅支持公开可访问的 MP4，不绕过登录、付费、DRM 或访问限制。</div>
+        <div class="meta video-message" id="videoMessage" role="status" hidden></div>
+        <div class="video-result" id="videoResult" hidden>
+          <div class="section-title" id="videoTitle"></div>
+          <div class="row-actions video-options">
+            <label class="meta" for="videoQuality">画质</label>
+            <select id="videoQuality"></select>
+            <button class="btn ghost" id="btnVideoPlay" type="button" disabled>播放</button>
+            <button class="btn primary" id="btnVideoStart" type="button" disabled>开始下载</button>
+          </div>
+        </div>
+      </div>
+      <div class="card task-card" id="videoTaskCard">
+        <div class="row-head">
+          <div class="video-task-heading">
+            <div class="section-title" id="videoTaskTitle">视频任务</div>
+            <div class="meta video-message" id="videoTaskStatus" role="status">暂无下载任务。</div>
+          </div>
+          <button class="btn danger ghost" id="btnVideoCancel" type="button" disabled>取消下载</button>
+        </div>
+        <div class="progress" id="videoProgress" role="progressbar" aria-label="视频下载进度" aria-valuemin="0" aria-valuemax="100" hidden>
+          <div class="bar" id="videoProgressBar"></div>
+        </div>
+        <div class="task-foot">
+          <span id="videoTaskBytes"></span>
+          <span id="videoTaskPercent"></span>
+        </div>
+        <div class="hint video-message" id="videoTaskOutput" hidden></div>
+        <div class="hint warn video-message" id="videoTaskError" role="alert" hidden></div>
+      </div>
+
       <div class="panel-divider"><span>定时任务</span><i>调度节奏、五档策略与流量守门</i></div>
 
       <div class="card">
@@ -256,45 +299,6 @@
         <div class="hint">收藏夹 / 订阅追更前，请先在 option.yml 的 auth 中填写 username、password；批次节奏按上面选的档位生效，走代理时会自动降档。</div>
         <div class="meta" id="scheduleStats"></div>
         <div class="list" id="scheduleList"></div>
-      </div>
-    </section>
-
-    <!-- 视频 -->
-    <section class="panel" id="tab-video">
-      <div class="card">
-        <div class="section-title">Hanime1 视频下载</div>
-        <form id="videoForm" class="downloadbar video-source">
-          <input id="videoUrl" type="text" inputmode="url" aria-label="Hanime1 影片链接" aria-describedby="videoSourceHint" placeholder="粘贴 hanime1.me 影片链接" autocomplete="off" spellcheck="false">
-          <button class="btn primary" id="btnVideoResolve" type="submit">解析链接</button>
-        </form>
-        <div class="hint" id="videoSourceHint">请粘贴影片播放页链接。可下载的画质和格式以解析结果为准。</div>
-        <div class="meta video-message" id="videoMessage" role="status" hidden></div>
-        <div class="video-result" id="videoResult" hidden>
-          <div class="section-title" id="videoTitle"></div>
-          <div class="row-actions video-options">
-            <label class="meta" for="videoQuality">画质</label>
-            <select id="videoQuality"></select>
-            <button class="btn primary" id="btnVideoStart" type="button" disabled>开始下载</button>
-          </div>
-        </div>
-      </div>
-      <div class="card task-card" id="videoTaskCard">
-        <div class="row-head">
-          <div class="video-task-heading">
-            <div class="section-title" id="videoTaskTitle">视频任务</div>
-            <div class="meta video-message" id="videoTaskStatus" role="status">暂无下载任务。</div>
-          </div>
-          <button class="btn danger ghost" id="btnVideoCancel" type="button" disabled>取消下载</button>
-        </div>
-        <div class="progress" id="videoProgress" role="progressbar" aria-label="视频下载进度" aria-valuemin="0" aria-valuemax="100" hidden>
-          <div class="bar" id="videoProgressBar"></div>
-        </div>
-        <div class="task-foot">
-          <span id="videoTaskBytes"></span>
-          <span id="videoTaskPercent"></span>
-        </div>
-        <div class="hint video-message" id="videoTaskOutput" hidden></div>
-        <div class="hint warn video-message" id="videoTaskError" role="alert" hidden></div>
       </div>
     </section>
 
@@ -691,6 +695,21 @@
     </div>
   </div>
   <div class="lightbox-body" id="lightboxBody"></div>
+</div>
+
+<!-- 视频播放：同源短期令牌流，只播放公开可访问的 MP4；Esc/点背景关闭 -->
+<div class="player hidden" id="player">
+  <div class="player-bar">
+    <span class="player-title" id="playerTitle">视频播放</span>
+    <div class="row-actions">
+      <button class="btn ghost" id="btnPlayerRetry">重试</button>
+      <button class="btn ghost" id="btnPlayerClose">关闭</button>
+    </div>
+  </div>
+  <div class="player-body">
+    <video id="videoPlayer" controls playsinline preload="metadata"></video>
+  </div>
+  <div class="player-meta" id="playerMeta"></div>
 </div>
 
 <div class="toasts" id="toasts"></div>

@@ -6,6 +6,35 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.8.0] - 2026-12-25
+
+### Summary
+
+把 H 站（hanime1.me）公开影片搜索内置到搜索页，支持复制公开影片链接、加入下载队列与同源短期令牌流媒体播放；
+原独立「视频」页并入「下载」页，顶栏恢复为 6 个页签。
+
+### Added
+
+- 搜索页新增范围切换（JM 漫画 / H 站视频），共用搜索框与搜索按钮；H 站结果展示标题、编号、公开链接与缩略图，
+  每条提供「播放 / 下载 / 复制链接」入口，支持上一页 / 下一页翻页。
+- `hud/hanime_search.py`：只解析公开搜索页面上的影片链接与缩略图，遇到登录、付费、DRM 或访问挑战时直接拒绝，
+  不绕过任何限制；`hud/server.py` 新增 `POST /api/hanime/search`。
+- 同源流媒体播放：`GET /api/video/play` 用已解析的公开直链换取短期令牌，`GET /api/video/stream?token=...`
+  由本地服务代理转发并支持 Range 拖动；页面只接触同源令牌流，不直接加载外部媒体地址。令牌过期或源失效时可点「重试」重新解析。
+- 搜索结果与下载页视频卡片都提供「播放」按钮；播放器弹层支持 Esc / 点击背景关闭。
+
+### Changed
+
+- 原「视频」页签移除，视频链接解析、下载任务与新增的播放按钮并入「下载」页（排在「定时任务」之前）；
+  旧 `video` 页签名仍作为别名跳转到下载页。
+- `hud/hanime.py`、`hud/video_jobs.py`：为播放令牌流补充解析缓存与来源校验；下载仍串行、关闭 HUD 不续传。
+
+### Tests
+
+- 新增 `tests/manual/test_hanime_search.py`、`test_video_stream.py`、`test_hanime_search_ui.js`；
+  更新 `test_tabs_ui.js`（6 页签、视频栏并入下载页、`video` 别名）。
+- 全量回归：81 个 Python 测试文件和 27 个 JavaScript 测试文件全部通过；HTML、JavaScript 语法和 Python AST 检查通过。
+
 ## [2.7.0] - 2026-12-24
 
 ### Summary

@@ -66,8 +66,12 @@ class _Page(HTMLParser):
         if tag.lower() in ("source", "video") and attrs.get("src"):
             self.sources.append((attrs["src"], attrs.get("label") or attrs.get("res") or "MP4",
                                  (attrs.get("type") or "").split(";", 1)[0].strip().lower()))
-        if tag.lower() == "meta" and (attrs.get("property") == "og:title" or attrs.get("name") == "title"):
-            self.title = attrs.get("content", "") or self.title
+        if tag.lower() == "meta":
+            prop = (attrs.get("property") or attrs.get("name") or "").strip().lower()
+            if prop in ("og:title", "title"):
+                self.title = attrs.get("content", "") or self.title
+            elif prop in ("og:video", "og:video:url", "og:video:secure_url") and attrs.get("content"):
+                self.sources.append((attrs["content"], "MP4", "video/mp4"))
 
     def handle_endtag(self, tag):
         if tag.lower() == "title":
