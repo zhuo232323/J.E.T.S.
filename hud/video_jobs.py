@@ -349,13 +349,17 @@ class VideoJobs:
             sources[key] = (label, media)
         if not sources:
             raise VideoError("未找到可下载的视频")
+        meta = {}
+        for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+            if key in data:
+                meta[key] = data[key]
         with self._lock:
             if self._closed:
                 raise VideoError("视频模块已停止", 503)
             # 两次并行解析同一地址时保留先发布的选项 ID，避免前端刚收到就过期。
             cached = self._cache.get(url)
             if not cached or time.monotonic() >= cached[0]:
-                cached = (time.monotonic() + CACHE_SECONDS, video_id, title, sources)
+                cached = (time.monotonic() + CACHE_SECONDS, video_id, title, sources, meta)
                 self._cache[url] = cached
             self._cache.move_to_end(url)
             while len(self._cache) > CACHE_SIZE:
@@ -363,10 +367,15 @@ class VideoJobs:
             return self._details(url, *cached[1:])
 
     @staticmethod
-    def _details(url, video_id, title, sources):
-        return {"id": video_id, "url": url, "title": title,
+    def _details(url, video_id, title, sources, meta=None):
+        info = {"id": video_id, "url": url, "title": title,
                 "sources": [{"id": key, "label": item[0]}
                             for key, item in sources.items()]}
+        if meta:
+            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+                if key in meta:
+                    info[key] = meta[key]
+        return info
 
     def snapshot(self):
         with self._lock:
@@ -383,7 +392,7 @@ class VideoJobs:
             cached = self._cache.get(url)
             if not cached or time.monotonic() >= cached[0] or source_id not in cached[3]:
                 raise VideoError("视频源已失效，请重新解析", 409)
-            _, video_id, title, sources = cached
+            _, video_id, title, sources, _meta = cached
             label, media = sources[source_id]
             filename = _filename(title, video_id, list(sources).index(source_id))
             if any(job["status"] not in TERMINAL and job["filename"] == filename
@@ -430,13 +439,18 @@ class VideoJobs:
             self._plays.move_to_end(token)
             while len(self._plays) > MAX_PLAY_TOKENS:
                 self._plays.popitem(last=False)
-            return {
+            result = {
                 "playable": True,
                 "source_id": source_id,
                 "label": label,
                 "expires_in": ttl,
                 "stream_url": "/api/video/stream?token=" + token,
             }
+            meta = cached[4] if len(cached) > 4 else {}
+            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+                if meta.get(key):
+                    result[key] = meta[key]
+            return result
 
     @contextmanager
     def open_stream(self, token, range_header=None):

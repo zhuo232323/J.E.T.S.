@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import core, logging_setup
 from .video_jobs import STREAM_CHUNK, VideoError, VideoJobs
-from .hanime import HanimeError
+from .hanime import HanimeError, fetch_thumbnail
 from .hanime_search import HanimeSearchError, search as hanime_search
 
 STATIC_TYPES = {
@@ -34,6 +34,7 @@ GET_PATHS = frozenset({
     "/api/tags", "/api/download/queue", "/api/download/failures", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
     "/api/comments", "/api/recommend", "/api/video/jobs", "/api/video/play", "/api/video/stream",
+    "/api/hanime/thumb",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
     "/api/vpn/status", "/api/vpn/nodes", "/api/vpn/diagnose", "/api/vpn/log",
@@ -68,7 +69,7 @@ POST_PATHS = frozenset({
 
 # 这些资源取不到是常态（封面没缓存、缩略图源文件被移走、浏览器探测 favicon），
 # 逐条写 WARNING 会刷满日志面板。同路径 + 状态码 60 秒内只记一次，其余折叠。
-_NOISE_PATHS = ("/api/cover", "/api/thumb", "/api/image", "/favicon.ico")
+_NOISE_PATHS = ("/api/cover", "/api/thumb", "/api/image", "/api/hanime/thumb", "/favicon.ico")
 _NOISE_LOCK = threading.Lock()
 _NOISE_STATE = {}
 
@@ -157,7 +158,8 @@ class Handler(BaseHTTPRequestHandler):
     def _hanime_hint(app, message):
         """H 站被 Cloudflare 拦截时补上当前 VPN 节点与换节点提示。"""
         lowered = str(message).lower()
-        if "challenge" not in lowered and "http 403" not in lowered:
+        triggers = ("challenge", "http 403", "http 429", "http 503", "被 cloudflare 拦截", "访问锁")
+        if not any(key in lowered for key in triggers):
             return message
         node = ""
         try:
@@ -366,6 +368,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app.chapters(query.get("rel", "")))
         if path == "/api/pages":
             return self._json(app.pages(query.get("rel", "")))
+        if path == "/api/hanime/thumb":
+            try:
+                proxy = app.hanime_proxy() if hasattr(app, "hanime_proxy") else ""
+            except Exception:  # noqa: BLE001
+                proxy = ""
+            try:
+                data, content_type = fetch_thumbnail(query.get("url", ""), proxy=proxy)
+            except HanimeError as exc:
+                return self._error(self._hanime_hint(app, str(exc)), 404)
+            return self._send(200, data, content_type, cache=True)
         if path == "/api/thumb":
             target = app.thumb(query.get("path", ""), query.get("w", 360))
             return self._file(target, "image/jpeg", cache=True)
@@ -440,7 +452,10 @@ class Handler(BaseHTTPRequestHandler):
                 proxy = ""
             try:
                 data = hanime_search(body.get("query", ""), body.get("page", 1),
-                                     body.get("results", 20), proxy=proxy)
+                                     body.get("results", 20), proxy=proxy,
+                                     sort=body.get("sort", ""), genre=body.get("genre", ""),
+                                     date=body.get("date", ""), duration=body.get("duration", ""),
+                                     broad=bool(body.get("broad", False)))
             except HanimeSearchError as exc:
                 return self._error(self._hanime_hint(app, str(exc)), 400)
             return self._json({"ok": True, "data": data})

@@ -6,6 +6,39 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.8.2] - 2026-12-25
+
+### Summary
+
+参照开源项目 [Han1meViewer](https://github.com/misaka10032w/Han1meViewer) 的做法优化 H 站（hanime1.me）的搜索、
+解析与播放：补齐站点原生筛选与卡片/影片元数据，缩略图改由本地代理加载，播放器支持在公开画质间切换，
+并更准确地区分 Cloudflare 拦截、访问锁与服务故障。
+
+### Added
+
+- H 站搜索新增筛选栏（`#hanimeFilters`）：排序（最新上市 / 最新上傳 / 本日排行 / 本週排行 / 本月排行 / 觀看次數 /
+  讚好比例 / 時長最長 / 他們在看）、类型（裏番 / 泡麵番 / Motion Anime / 3DCG / 2.5D / 2D動畫 / AI生成 / MMD /
+  Cosplay / 新番預告）、发布时间、时长与「宽泛匹配」；条件保存在 `jmhud.hanimeFilters`，搜索与翻页沿用。
+  `POST /api/hanime/search` 新增对应参数，只接受站点公开支持的选项值。
+- 搜索结果卡片新增 AI 角标、时长角标、好评率 / 播放量 / 上传时间 / 作者等元数据与总页数显示（`max_page`）。
+- 新增同源缩略图代理 `GET /api/hanime/thumb?url=...`：只允许 H 站 / hembed 图片域名，校验图片类型与大小并做内存缓存；
+  前端不再直连外部图片，解决防盗链导致的缩略图缺失。
+- 影片详情新增时长、作者、播放量、发布日期与标签，画质标签按来源 `size` 解析为 4K / 1080P / 720P / 480P 等。
+- 播放器弹层新增画质切换条（`#playerQuality`）：在公开来源提供的多个画质间切换时重新换取同源令牌，并尽量保留播放进度。
+
+### Changed
+
+- 画质与来源解析更稳健：兼容 `source size/label` 与旧版 `label`；缩略图、搜索、解析请求都带自动重试。
+- H 站被 Cloudflare 拦截、触发访问锁或服务暂时不可用时分别给出明确提示；`_hanime_hint` 对 429 / 503 也会附上换节点建议。
+- 前端 H 站请求统一附带当前筛选条件；无可用画质、令牌过期、切换失败等情况都有对应提示。
+
+### Tests
+
+- 新增 `tests/manual/test_hanime_thumb.py`；更新 `test_hanime.py`、`test_hanime_search.py`、`test_hanime_search_ui.js` 等。
+- 全量回归：85 个 Python 测试文件和 27 个 JavaScript 测试文件全部通过；HTML、JavaScript 语法与 Python AST 检查通过。
+- 真实联网验证（本机 mihomo + 新加坡节点）：排序 / 类型 / 时间 / 时长 / 宽泛匹配筛选均返回结果；`hanime.inspect` 返回
+  时长、作者、播放量、发布日期、标签与 4K / 1080P / 720P / 480P 画质；缩略图代理返回 `image/jpeg`。
+
 ## [2.8.1] - 2026-12-25
 
 ### Summary

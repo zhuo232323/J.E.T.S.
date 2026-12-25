@@ -66,6 +66,55 @@
         <button class="btn ghost" id="btnSearchForce" title="跳过记忆缓存，强制联网刷新当前页">强制联网</button>
         <button class="btn ghost" id="btnLocal" title="搜索已下载目录（支持 TAG / 车号 / 作者）">本地</button>
       </div>
+      <div class="chips vfilters" id="hanimeFilters" hidden>
+        <select id="hSort" title="排序">
+          <option value="">排序：默认</option>
+          <option value="最新上市">最新上市</option>
+          <option value="最新上傳">最新上傳</option>
+          <option value="本日排行">本日排行</option>
+          <option value="本週排行">本週排行</option>
+          <option value="本月排行">本月排行</option>
+          <option value="觀看次數">觀看次數</option>
+          <option value="讚好比例">讚好比例</option>
+          <option value="時長最長">時長最長</option>
+          <option value="他們在看">他們在看</option>
+        </select>
+        <select id="hGenre" title="类型">
+          <option value="">类型：全部</option>
+          <option value="裏番">裏番</option>
+          <option value="泡麵番">泡麵番</option>
+          <option value="Motion Anime">Motion Anime</option>
+          <option value="3DCG">3DCG</option>
+          <option value="2.5D">2.5D</option>
+          <option value="2D動畫">2D動畫</option>
+          <option value="AI生成">AI生成</option>
+          <option value="MMD">MMD</option>
+          <option value="Cosplay">Cosplay</option>
+          <option value="新番預告">新番預告</option>
+        </select>
+        <select id="hDate" title="发布时间">
+          <option value="">时间：不限</option>
+          <option value="過去 24 小時">過去 24 小時</option>
+          <option value="過去 2 天">過去 2 天</option>
+          <option value="過去 1 週">過去 1 週</option>
+          <option value="過去 1 個月">過去 1 個月</option>
+          <option value="過去 3 個月">過去 3 個月</option>
+          <option value="過去 1 年">過去 1 年</option>
+        </select>
+        <select id="hDuration" title="时长">
+          <option value="">时长：不限</option>
+          <option value="1 分鐘 +">1 分鐘 +</option>
+          <option value="5 分鐘 +">5 分鐘 +</option>
+          <option value="10 分鐘 +">10 分鐘 +</option>
+          <option value="20 分鐘 +">20 分鐘 +</option>
+          <option value="30 分鐘 +">30 分鐘 +</option>
+          <option value="60 分鐘 +">60 分鐘 +</option>
+          <option value="0 - 10 分鐘">0 - 10 分鐘</option>
+          <option value="0 - 20 分鐘">0 - 20 分鐘</option>
+        </select>
+        <label class="checkline vbroad" title="宽泛匹配（broad=on）"><input type="checkbox" id="hBroad"> 宽泛匹配</label>
+        <button class="chip ghost" id="btnHFiltersReset" type="button" title="清空筛选条件">重置筛选</button>
+      </div>
       <div class="chips" id="chips">
         <button class="chip" data-rank="m">月榜</button>
         <button class="chip" data-rank="w">周榜</button>
@@ -236,6 +285,7 @@
         <div class="meta video-message" id="videoMessage" role="status" hidden></div>
         <div class="video-result" id="videoResult" hidden>
           <div class="section-title" id="videoTitle"></div>
+          <div class="meta video-meta" id="videoMeta" hidden></div>
           <div class="row-actions video-options">
             <label class="meta" for="videoQuality">画质</label>
             <select id="videoQuality"></select>
@@ -709,6 +759,7 @@
   <div class="player-body">
     <video id="videoPlayer" controls playsinline preload="metadata"></video>
   </div>
+  <div class="player-quality" id="playerQuality" hidden></div>
   <div class="player-meta" id="playerMeta"></div>
 </div>
 
