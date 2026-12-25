@@ -1437,12 +1437,16 @@ class VpnManager:
             pass
         try:
             proxies = self._api("GET", "/proxies", timeout=1.5)
-            group_name = ""
-            try:
-                group_name = pick_default_group(self._read_sub_config())
-            except Exception:  # noqa: BLE001
-                group_name = "PROXY"
-            item = proxies.get(group_name) or proxies.get("GLOBAL") or {}
+            if str(result.get("mode") or "").lower() == "global":
+                # 全局模式实际出口是 GLOBAL 的当前节点，不是命名策略组的 now。
+                item = proxies.get("GLOBAL") or {}
+            else:
+                group_name = ""
+                try:
+                    group_name = pick_default_group(self._read_sub_config())
+                except Exception:  # noqa: BLE001
+                    group_name = "PROXY"
+                item = proxies.get(group_name) or proxies.get("GLOBAL") or {}
             if isinstance(item, dict):
                 result["current"] = str(item.get("now") or "")
         except VpnError:
@@ -2811,14 +2815,19 @@ class VpnManager:
         except VpnError:
             mode = str(self._settings.get("mode") or "")
         current = ""
-        try:
-            default_name = pick_default_group(self._read_sub_config())
-            for group in groups:
-                if group["name"] == default_name:
-                    current = group["now"]
-                    break
-        except VpnError:
-            pass
+        if str(mode or "").lower() == "global":
+            global_item = proxies.get("GLOBAL")
+            if isinstance(global_item, dict):
+                current = str(global_item.get("now") or "")
+        if not current:
+            try:
+                default_name = pick_default_group(self._read_sub_config())
+                for group in groups:
+                    if group["name"] == default_name:
+                        current = group["now"]
+                        break
+            except VpnError:
+                pass
         return {"groups": groups, "mode": mode, "current": current}
 
     @staticmethod
@@ -2875,6 +2884,80 @@ class VpnManager:
         self._emit("vpn_delays", group=group, delays=delays)
         return {"delays": delays, "errors": {k: "超时" for k, v in delays.items() if not v}}
 
+    def _global_name(self) -> str:
+        """global 模式下默认策略组的名字（GLOBAL 默认取它的当前节点）。"""
+        try:
+            return pick_default_group(self._read_sub_config())
+        except Exception:  # noqa: BLE001
+            return "PROXY"
+
+    def _set_global(self, node: str, proxies: Optional[Dict[str, Any]] = None) -> bool:
+        """把 GLOBAL 切到指定节点；节点不在 GLOBAL 里时尝试取该组当前节点。"""
+        node = str(node or "").strip()
+        if not node:
+            return False
+        if proxies is None:
+            proxies = self._api("GET", "/proxies", timeout=4)
+        item = proxies.get("GLOBAL")
+        if not isinstance(item, dict):
+            return False
+        allowed = [str(x) for x in (item.get("all") or [])]
+        if node not in allowed:
+            nested = proxies.get(node)
+            target = str(nested.get("now") or "") if isinstance(nested, dict) else ""
+            if target and target in allowed:
+                node = target
+            else:
+                return False
+        if str(item.get("now") or "") == node:
+            return True
+        self._api("PUT", "/proxies/GLOBAL", {"name": node})
+        return True
+
+    def _ensure_global(self, proxies: Optional[Dict[str, Any]] = None) -> str:
+        """global 模式下 GLOBAL 还是 DIRECT/REJECT 时，把它切到默认组当前选的节点。"""
+        try:
+            if proxies is None:
+                proxies = self._api("GET", "/proxies", timeout=4)
+            mode = str(self._api("GET", "/configs", timeout=2).get("mode") or "")
+        except VpnError:
+            return ""
+        if mode != "global":
+            return ""
+        item = proxies.get("GLOBAL")
+        if not isinstance(item, dict):
+            return ""
+        now = str(item.get("now") or "")
+        if now and now not in ("DIRECT", "REJECT"):
+            return now
+        default_name = self._global_name()
+        selection = dict(self._settings.get("last_selection") or {})
+        group_item = proxies.get(default_name)
+        candidates: List[str] = []
+        for cand in (selection.get(default_name),
+                     (group_item or {}).get("now") if isinstance(group_item, dict) else ""):
+            text = str(cand or "")
+            if text and text not in candidates:
+                candidates.append(text)
+        if isinstance(group_item, dict):
+            for cand in group_item.get("all") or []:
+                text = str(cand)
+                if text and text not in candidates:
+                    candidates.append(text)
+        allowed = [str(x) for x in (item.get("all") or [])]
+        for cand in candidates:
+            if cand in ("DIRECT", "REJECT") or cand not in allowed:
+                continue
+            try:
+                self._api("PUT", "/proxies/GLOBAL", {"name": cand})
+            except VpnError:
+                continue
+            with self._cache_lock:
+                self._live_cache = None
+            self.log.info("全局模式已把 GLOBAL 指向 %s", cand)
+            return cand
+        return ""
+
     def select(self, group: str, node: str) -> Dict[str, Any]:
         group = str(group or "").strip()
         node = str(node or "").strip()
@@ -2888,38 +2971,52 @@ class VpnManager:
         if allowed and node not in allowed:
             raise VpnError("节点不在策略组中：%s" % node)
         self._api("PUT", "/proxies/%s" % urllib.parse.quote(group, safe=""), {"name": node})
+        global_synced = False
+        try:
+            mode = str(self._api("GET", "/configs", timeout=2).get("mode") or "")
+        except VpnError:
+            mode = str(self._settings.get("mode") or "")
+        if mode == "global" and node not in ("DIRECT", "REJECT"):
+            try:
+                global_synced = self._set_global(node, proxies)
+            except VpnError:
+                global_synced = False
         with self._cache_lock:
             self._live_cache = None
         selection = dict(self._settings.get("last_selection") or {})
         selection[group] = node
         self._settings["last_selection"] = selection
         self._save_settings()
-        return {"group": group, "node": node}
+        return {"group": group, "node": node, "global": global_synced}
 
     def apply_saved_selection(self) -> Dict[str, str]:
         """内核重启后把用户上次选的节点恢复回去（节点已不存在的跳过）。"""
         selection = dict(self._settings.get("last_selection") or {})
-        if not selection:
-            return {}
         try:
             proxies = self._api("GET", "/proxies", timeout=4)
         except VpnError:
             return {}
         applied: Dict[str, str] = {}
-        for group, node in selection.items():
-            item = proxies.get(group)
-            if not isinstance(item, dict):
-                continue
-            if node not in [str(x) for x in (item.get("all") or [])]:
-                continue
-            if str(item.get("now") or "") == node:
-                continue
-            try:
-                self._api("PUT", "/proxies/%s" % urllib.parse.quote(group, safe=""),
-                          {"name": node})
-                applied[group] = node
-            except VpnError:
-                continue
+        if selection:
+            for group, node in selection.items():
+                item = proxies.get(group)
+                if not isinstance(item, dict):
+                    continue
+                if node not in [str(x) for x in (item.get("all") or [])]:
+                    continue
+                if str(item.get("now") or "") == node:
+                    continue
+                try:
+                    self._api("PUT", "/proxies/%s" % urllib.parse.quote(group, safe=""),
+                              {"name": node})
+                    applied[group] = node
+                except VpnError:
+                    continue
+        try:
+            # 即使没有保存过节点，global 模式下 GLOBAL 默认 DIRECT 也要切到默认组节点。
+            self._ensure_global(proxies)
+        except Exception:  # noqa: BLE001 - 同步 GLOBAL 失败不影响其它恢复
+            self.log.debug("同步 GLOBAL 失败", exc_info=True)
         if applied:
             with self._cache_lock:
                 self._live_cache = None
@@ -2965,6 +3062,13 @@ class VpnManager:
                 continue
         if not selected:
             raise VpnError("没有可切换的策略组（节点可能都在直连/拒绝组里）")
+        try:
+            if str(self._api("GET", "/configs", timeout=2).get("mode") or "") == "global":
+                default_name = self._global_name()
+                if default_name in selected:
+                    self._set_global(selected[default_name])
+        except VpnError:
+            pass
         self._progress_cb("best", 100, "已切换到最快节点：%s" % "、".join(
             "%s→%s" % (g, n) for g, n in selected.items()))
         self._emit("vpn", action="best", ok=True, selected=selected)
@@ -2979,6 +3083,11 @@ class VpnManager:
             self._live_cache = None
         self._settings["mode"] = mode
         self._save_settings()
+        if mode == "global":
+            try:
+                self._ensure_global()
+            except VpnError:
+                pass
         return {"mode": mode}
 
     def set_settings(self, payload: Dict[str, Any]) -> Dict[str, Any]:

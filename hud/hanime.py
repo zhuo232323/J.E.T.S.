@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import time
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -82,7 +83,33 @@ class _Page(HTMLParser):
             self.title = data.strip()
 
 
-def inspect(url, session=None):
+def _apply_proxy(session, proxy):
+    """把 H 站请求挂到代理上；空值保持直连（不读环境变量代理）。"""
+    text = str(proxy or "").strip()
+    if not text:
+        return
+    try:
+        session.proxies = {"http": text, "https": text}
+    except Exception as exc:
+        raise HanimeError("H 站代理配置无效") from exc
+
+
+def _fetch(session, url, timeout=20):
+    """Cloudflare 偶尔会重置新连接；同一请求最多重试 3 次。"""
+    last_exc = None
+    for attempt in range(3):
+        try:
+            # curl_cffi 默认指纹会被 Cloudflare 直接 403；用 Chrome 指纹访问公开页面。
+            return session.get(url, allow_redirects=False, timeout=timeout,
+                               impersonate="chrome")
+        except Exception as exc:  # noqa: BLE001 - 网络抖动重试
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.6 * (attempt + 1))
+    raise last_exc
+
+
+def inspect(url, session=None, proxy=""):
     watch = validate_watch_url(url)
     video_id = WATCH_RE.fullmatch(watch).group(1)
     owns_session = session is None
@@ -92,10 +119,11 @@ def inspect(url, session=None):
             session = requests.Session(trust_env=False)
         except Exception as exc:
             raise HanimeError("HTTP client unavailable") from exc
+    _apply_proxy(session, proxy)
     current = watch
     try:
         for _ in range(MAX_REDIRECTS + 1):
-            response = session.get(current, allow_redirects=False, timeout=20)
+            response = _fetch(session, current)
             status = int(response.status_code)
             if status in (301, 302, 303, 307, 308):
                 location = response.headers.get("Location")
@@ -104,7 +132,7 @@ def inspect(url, session=None):
                 current = _safe_https_url(urljoin(current, location), page=True)
                 continue
             if status in (401, 403, 429, 503):
-                raise HanimeError("hanime1.me challenge or access lock; refusing to bypass")
+                raise HanimeError("hanime1.me challenge or access lock (HTTP %d)" % status)
             if status != 200:
                 raise HanimeError("Public page returned HTTP %d" % status)
             body = response.text
@@ -130,7 +158,7 @@ def inspect(url, session=None):
     except HanimeError:
         raise
     except Exception as exc:
-        raise HanimeError("无法读取视频页面，请检查网络") from exc
+        raise HanimeError("无法读取视频页面，请检查网络或 VPN 节点") from exc
     finally:
         if owns_session:
             session.close()

@@ -6,6 +6,35 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.8.1] - 2026-12-25
+
+### Summary
+
+修复 H 站（hanime1.me）挂代理仍超时或被 Cloudflare 拦截的问题：H 站搜索、解析、下载与流媒体播放统一走当前生效的
+代理/VPN，VPN 全局模式真正切换 GLOBAL 出口节点，并用 Chrome TLS 指纹、自动重试与更明确的节点提示提高可用性。
+
+### Fixed
+
+- **H 站请求没走代理**：新增 `HudApp.hanime_proxy()`，按「VPN 运行中的本地端口 → `option.yml` 代理 → 系统代理」顺序
+  选择可用代理；`POST /api/hanime/search`、`GET /api/video/inspect` 与 `VideoJobs` 的解析、下载、播放都改用该代理。
+  之前 H 站搜索走直连，表现为 20 秒超时（`POST /api/hanime/search -> 400 (20008ms)`）。
+- **Cloudflare 403 / 连接被重置**：`hud/hanime_search.py`、`hud/hanime.py` 改用 `curl_cffi` 的 `impersonate="chrome"`
+  指纹，连接被重置或超时时自动重试 3 次；标题改从真实卡片节点解析，不再把时长、评分拼进标题。
+- **VPN 全局模式不同步**：`hud/vpn.py` 在 global 模式下让 GLOBAL 出口节点与所选策略组节点保持一致
+  （`_ensure_global` / `_set_global`），`_live_state`、`nodes`、`select`、`set_mode`、`apply_saved_selection`、
+  `best_nodes` 都以 `GLOBAL.now` 为准；修复“挂了 VPN 仍走 DIRECT”的问题。
+- **媒体流大 Range 请求被 CDN 断开**：`hud/video_jobs.py` 的 `_open_media` 改用 `curl_cffi` Chrome 指纹流式读取并带代理，
+  保留标准库回退。
+- **403 提示**：`hud/server.py` 的 `_hanime_hint` 会附上当前 VPN 节点，并建议换到新加坡/美国节点后重试。
+
+### Tests
+
+- 新增 `tests/manual/test_vpn_global.py`（11 项）、`test_video_media.py`（9 项）、`test_hanime_proxy.py`（9 项）；
+  更新 `test_hanime_search.py`、`test_hanime.py`（Chrome 指纹、重试、标题解析）。
+- 全量回归：84 个 Python 测试文件和 27 个 JavaScript 测试文件全部通过；HTML、JavaScript 语法与 Python AST 检查通过。
+- 真实联网验证（本机 mihomo + 新加坡节点）：H 站搜索 20 条结果 2–4 秒返回，解析到 720p/480p 来源，
+  流媒体 Range 请求返回 206 与正确字节；VPN global 模式切换与恢复通过。日本节点被 Cloudflare 403 拦截，需要新加坡/美国节点。
+
 ## [2.8.0] - 2026-12-25
 
 ### Summary

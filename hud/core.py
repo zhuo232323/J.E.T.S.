@@ -4299,6 +4299,41 @@ class HudApp:
         self._vpn_maybe_background()
         return self._vpn_or_raise().status()
 
+    def hanime_proxy(self):
+        """H 站（hanime1.me 与视频 CDN）使用的 HTTP 代理地址；无可用代理返回空串。
+
+        优先级：VPN 运行中的本地端口 → option.yml 的 proxies → 系统代理。
+        H 站与媒体 CDN 不走 curl_cffi 的默认直连，必须显式带上代理才能访问。
+        """
+        try:
+            if self.vpn is not None and self.vpn.is_running():
+                port = int(self.vpn.status().get("port") or 0)
+                if port > 0:
+                    return "http://127.0.0.1:%d" % port
+        except Exception:  # noqa: BLE001
+            LOG.debug("读取 VPN 端口失败", exc_info=True)
+        try:
+            option = self.option()
+            configured = option.client.postman.meta_data.proxies
+            if isinstance(configured, str) and configured.strip().lower() in ("system", "auto"):
+                effective = ProxyBuilder.system_proxy()
+            elif isinstance(configured, str):
+                effective = ProxyBuilder.build_by_str(configured)
+            else:
+                effective = configured
+            for _scheme, url in self._proxy_targets(effective):
+                if self._proxy_alive(url) is not False:
+                    return url
+        except Exception:  # noqa: BLE001
+            LOG.debug("读取 option 代理失败", exc_info=True)
+        try:
+            for _scheme, url in self._proxy_targets(ProxyBuilder.system_proxy()):
+                if self._proxy_alive(url) is not False:
+                    return url
+        except Exception:  # noqa: BLE001
+            LOG.debug("读取系统代理失败", exc_info=True)
+        return ""
+
     def _vpn_resume_async(self):
         """退出 HUD 时 VPN 还在跑的，下次进界面自动拉起，避免一进来是系统直连。"""
         vpn = self.vpn

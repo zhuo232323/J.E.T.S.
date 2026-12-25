@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import core, logging_setup
 from .video_jobs import STREAM_CHUNK, VideoError, VideoJobs
+from .hanime import HanimeError
 from .hanime_search import HanimeSearchError, search as hanime_search
 
 STATIC_TYPES = {
@@ -151,6 +152,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def _error(self, message, status=400, allow=None):
         self._json({"ok": False, "error": str(message)}, status, allow=allow)
+
+    @staticmethod
+    def _hanime_hint(app, message):
+        """H 站被 Cloudflare 拦截时补上当前 VPN 节点与换节点提示。"""
+        lowered = str(message).lower()
+        if "challenge" not in lowered and "http 403" not in lowered:
+            return message
+        node = ""
+        try:
+            vpn = getattr(app, "vpn", None)
+            if vpn is not None and vpn.is_running():
+                node = str((vpn.status() or {}).get("current") or "")
+        except Exception:  # noqa: BLE001
+            node = ""
+        if node:
+            return "%s：当前 VPN 节点（%s）可能被 H 站拦截，请到 VPN 页换到新加坡/美国节点后重试" % (
+                message, node)
+        return "%s：H 站会拦截部分日本节点；如已挂 VPN，请换到新加坡/美国节点后重试" % message
 
     def _cover_missing(self, message, seconds=180):
         """封面暂时取不到：404 + 短负缓存，客户端 3 分钟内别再反复问同一张。"""
@@ -416,13 +435,21 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if path == "/api/hanime/search":
             try:
+                proxy = app.hanime_proxy() if hasattr(app, "hanime_proxy") else ""
+            except Exception:  # noqa: BLE001
+                proxy = ""
+            try:
                 data = hanime_search(body.get("query", ""), body.get("page", 1),
-                                     body.get("results", 20))
+                                     body.get("results", 20), proxy=proxy)
             except HanimeSearchError as exc:
-                return self._error(str(exc), 400)
+                return self._error(self._hanime_hint(app, str(exc)), 400)
             return self._json({"ok": True, "data": data})
         if path == "/api/video/inspect":
-            return self._json({"ok": True, "video": self.video_jobs.inspect(body.get("url", ""))})
+            try:
+                video = self.video_jobs.inspect(body.get("url", ""))
+            except HanimeError as exc:
+                return self._error(self._hanime_hint(app, str(exc)), 400)
+            return self._json({"ok": True, "video": video})
         if path == "/api/video/download":
             return self._json({"ok": True, "job": self.video_jobs.submit(
                 body.get("url", ""), body.get("source_id", ""))})
@@ -708,7 +735,8 @@ class _Httpd(ThreadingHTTPServer):
 class Server:
     def __init__(self, app, *, video_jobs=None):
         self.app = app
-        self.video_jobs = video_jobs if video_jobs is not None else VideoJobs(core.ROOT / "videos")
+        self.video_jobs = video_jobs if video_jobs is not None else VideoJobs(
+            core.ROOT / "videos", proxy_getter=getattr(app, "hanime_proxy", None))
         self.httpd = _Httpd(("127.0.0.1", 0), self._handler_class())
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]

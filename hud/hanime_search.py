@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import re
+import time
 from html.parser import HTMLParser
 from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 
@@ -43,35 +44,80 @@ class _SearchPage(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.items = []
         self.current = None
-        self.in_text = False
+        self.in_title = False
+        self.pending_title = ""
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        tag = tag.lower()
+        if tag == "div" and "video-item-container" in (attrs.get("class") or ""):
+            self.pending_title = attrs.get("title", "") or ""
         href = attrs.get("href", "")
         match = re.match(r"^(?:https://hanime1\.me)?/watch\?v=([0-9]{1,30})(?:&[^#]*)?$", href)
-        if tag.lower() == "a" and match:
-            self.current = {"id": match.group(1), "title": "", "thumbnail": ""}
+        if tag == "a" and match:
+            self.current = {"id": match.group(1), "title": self.pending_title,
+                            "thumbnail": "", "_loose": []}
             self.items.append(self.current)
-            self.in_text = True
-        elif self.current is not None and tag.lower() == "img" and not self.current["thumbnail"]:
+            self.pending_title = ""
+            self.in_title = False
+        elif self.current is not None and tag == "div" and "title" in (attrs.get("class") or "").split():
+            # 真实页面里 <a class="video-link"> 包住整张卡片，标题在 <div class="title"> 里。
+            self.in_title = not self.current["title"]
+        elif self.current is not None and tag == "img" and not self.current["thumbnail"]:
             for key in ("src", "data-src", "data-original", "data-lazy-src"):
                 if attrs.get(key):
                     self.current["thumbnail"] = attrs[key]
                     break
 
     def handle_endtag(self, tag):
-        if tag.lower() == "a":
+        tag = tag.lower()
+        if tag == "div" and self.in_title:
+            self.in_title = False
+        elif tag == "a" and self.current is not None:
+            if not self.current["title"]:
+                self.current["title"] = " ".join(" ".join(self.current["_loose"]).split())
             self.current = None
-            self.in_text = False
+            self.in_title = False
 
     def handle_data(self, data):
-        if self.current is not None and self.in_text:
-            text = " ".join(data.split())
-            if text:
-                self.current["title"] = (self.current["title"] + " " + text).strip()
+        if self.current is None:
+            return
+        text = " ".join(data.split())
+        if not text:
+            return
+        if self.in_title:
+            self.current["title"] = (self.current["title"] + " " + text).strip()
+        else:
+            self.current["_loose"].append(text)
 
 
-def search(query, page=1, results=20, session=None):
+def _apply_proxy(session, proxy):
+    """把 H 站请求挂到代理上；空值保持直连（不读环境变量代理）。"""
+    text = str(proxy or "").strip()
+    if not text:
+        return
+    try:
+        session.proxies = {"http": text, "https": text}
+    except Exception as exc:
+        raise HanimeSearchError("H 站代理配置无效") from exc
+
+
+def _fetch(session, url, timeout=20):
+    """Cloudflare 偶尔会重置新连接；同一请求最多重试 3 次。"""
+    last_exc = None
+    for attempt in range(3):
+        try:
+            # curl_cffi 默认指纹会被 Cloudflare 直接 403；用 Chrome 指纹访问公开页面。
+            return session.get(url, allow_redirects=False, timeout=timeout,
+                               impersonate="chrome")
+        except Exception as exc:  # noqa: BLE001 - 网络抖动重试
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.6 * (attempt + 1))
+    raise last_exc
+
+
+def search(query, page=1, results=20, session=None, proxy=""):
     if not isinstance(query, str) or not query.strip() or len(query.strip()) > MAX_QUERY:
         raise HanimeSearchError("query must be 1-%d characters" % MAX_QUERY)
     try:
@@ -89,8 +135,9 @@ def search(query, page=1, results=20, session=None):
             session = requests.Session(trust_env=False)
         except Exception as exc:
             raise HanimeSearchError("HTTP client unavailable") from exc
+    _apply_proxy(session, proxy)
     try:
-        response = session.get(url, allow_redirects=False, timeout=20)
+        response = _fetch(session, url)
         status = int(response.status_code)
         if status in (301, 302, 303, 307, 308):
             location = response.headers.get("Location")
@@ -99,7 +146,7 @@ def search(query, page=1, results=20, session=None):
             _safe_url(urljoin(url, location), page=True)
             raise HanimeSearchError("Search redirects are not followed")
         if status in (401, 403, 429, 503):
-            raise HanimeSearchError("hanime1.me challenge or access lock; refusing to bypass")
+            raise HanimeSearchError("hanime1.me challenge or access lock (HTTP %d)" % status)
         if status != 200:
             raise HanimeSearchError("Public search returned HTTP %d" % status)
         body = response.text
@@ -116,13 +163,14 @@ def search(query, page=1, results=20, session=None):
             if item["thumbnail"]:
                 try: thumb = _safe_url(urljoin(url, html.unescape(item["thumbnail"])))
                 except HanimeSearchError: thumb = ""
-            out.append({"id": item["id"], "url": watch, "title": item["title"] or item["id"], "thumbnail": thumb})
+            title = item["title"].strip() or item["id"]
+            out.append({"id": item["id"], "url": watch, "title": title, "thumbnail": thumb})
             if len(out) >= results: break
         return {"query": query.strip(), "page": page, "results": out,
                 "has_more": len(out) >= results}
     except HanimeSearchError:
         raise
     except Exception as exc:
-        raise HanimeSearchError("无法读取搜索页面，请检查网络") from exc
+        raise HanimeSearchError("无法读取搜索页面，请检查网络或 VPN 节点") from exc
     finally:
         if owns: session.close()

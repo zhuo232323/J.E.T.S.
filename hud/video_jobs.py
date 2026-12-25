@@ -86,15 +86,134 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
         raise OSError("无法连接媒体服务")
 
 
-@contextmanager
-def _open_media(url, watch_url, check, range_header=None):
-    """不用代理，不把 cookies/认证头送给 CDN；每跳都先检查再连接。"""
-    for hop in range(5):
-        check()
-        parts = urlsplit(hanime.validate_media_url(url))
-        conn = _PublicHTTPSConnection(parts.hostname, parts.port or 443,
-                                      timeout=NETWORK_TIMEOUT)
+def _parse_http_proxy(value):
+    """把 http://host:port 代理地址拆成 (host, port)；非 HTTP 代理返回 None。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        scheme, text = text.split("://", 1)
+        if scheme.lower() not in ("http", "https"):
+            return None
+    text = text.split("/", 1)[0]
+    if "@" in text:
+        text = text.rsplit("@", 1)[1]
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        port = rest.lstrip(":") or "0"
+    elif ":" in text:
+        host, _, port = text.rpartition(":")
+    else:
+        host, port = text, "0"
+    try:
+        port = int(port)
+    except ValueError:
+        return None
+    if not host or not 0 < port <= 65535:
+        return None
+    return host, port
+
+
+class _ProxyHTTPSConnection(http.client.HTTPSConnection):
+    """经 HTTP 代理 CONNECT 隧道访问媒体；TLS 仍验源主机名。"""
+
+    def __init__(self, host, port, *, proxy, timeout=NETWORK_TIMEOUT):
+        super().__init__(proxy[0], proxy[1], timeout=timeout)
+        self.set_tunnel(host, port)
+
+
+class _CurlMediaResponse:
+    """把 curl_cffi 的流式响应适配成 http.client 风格的读接口。"""
+
+    def __init__(self, response, chunk_size=STREAM_CHUNK):
+        self._response = response
+        self.status = int(getattr(response, "status_code", 200) or 200)
+        self._iter = response.iter_content(chunk_size)
+        self._buffer = b""
+        self._eof = False
+
+    def getheader(self, name, default=None):
+        headers = getattr(self._response, "headers", None)
+        if headers is None:
+            return default
+        value = headers.get(name)
+        if value is None:
+            lowered = str(name).lower()
+            for key, item in headers.items():
+                if str(key).lower() == lowered:
+                    value = item
+                    break
+        return default if value is None else value
+
+    def _next_chunk(self):
+        if self._eof:
+            return b""
         try:
+            chunk = next(self._iter)
+        except StopIteration:
+            self._eof = True
+            return b""
+        return chunk or b""
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            chunks = [self._buffer]
+            self._buffer = b""
+            while not self._eof:
+                chunk = self._next_chunk()
+                if chunk:
+                    chunks.append(chunk)
+            return b"".join(chunks)
+        while len(self._buffer) < size and not self._eof:
+            chunk = self._next_chunk()
+            if chunk:
+                self._buffer += chunk
+        out, self._buffer = self._buffer[:size], self._buffer[size:]
+        return out
+
+    def read1(self, size=-1):
+        if size is None or size < 0:
+            return self.read()
+        if self._buffer:
+            out, self._buffer = self._buffer[:size], self._buffer[size:]
+            return out
+        while not self._eof:
+            chunk = self._next_chunk()
+            if chunk:
+                out, self._buffer = chunk[:size], chunk[size:]
+                return out
+        return b""
+
+    def close(self):
+        try:
+            self._response.close()
+        except Exception:  # noqa: BLE001 - 关闭失败不影响调用方
+            pass
+
+
+@contextmanager
+def _open_media(url, watch_url, check, range_header=None, proxy=None):
+    """按需走 HTTP 代理（或直连），不把 cookies/认证头送给 CDN；每跳都先检查再连接。
+
+    媒体 CDN 对标准库 TLS 指纹的大 Range 请求会直接断开，所以优先用 curl_cffi 的
+    Chrome 指纹流式读取；缺少 curl_cffi 时才退回标准库实现。
+    """
+    proxy_addr = _parse_http_proxy(proxy) if proxy else None
+    if proxy and not proxy_addr:
+        raise VideoError("媒体播放暂不支持 SOCKS 代理，请改用 HTTP 代理（VPN 默认端口即可）")
+    try:
+        from curl_cffi import requests as curl_requests
+    except Exception:  # noqa: BLE001 - 缺 curl_cffi 时退回标准库
+        curl_requests = None
+    session = None
+    if curl_requests is not None:
+        session = curl_requests.Session(trust_env=False)
+        if proxy:
+            session.proxies = {"http": str(proxy).strip(), "https": str(proxy).strip()}
+    try:
+        for hop in range(5):
+            check()
+            parts = urlsplit(hanime.validate_media_url(url))
             target = parts.path or "/"
             if parts.query:
                 target += "?" + parts.query
@@ -107,21 +226,56 @@ def _open_media(url, watch_url, check, range_header=None):
             }
             if range_header:
                 headers["Range"] = range_header
-            conn.request("GET", target, headers=headers)
-            with conn.getresponse() as response:
-                if response.status in REDIRECT_CODES:
-                    location = response.getheader("Location")
+            if session is not None:
+                try:
+                    response = session.get(url, headers=headers, allow_redirects=False,
+                                           timeout=NETWORK_TIMEOUT, impersonate="chrome",
+                                           stream=True)
+                except Exception as exc:  # noqa: BLE001 - 统一映射成媒体服务不可用
+                    raise VideoError("无法连接媒体服务", 502) from exc
+                status = int(getattr(response, "status_code", 0) or 0)
+                if status in REDIRECT_CODES:
+                    location = response.headers.get("Location")
+                    response.close()
                     if not location or hop == 4:
                         raise VideoError("媒体重定向无效或过多")
                     url = urljoin(parts.geturl(), location)
                     continue
                 allowed = (200, 206) if range_header else (200,)
-                if response.status not in allowed:
-                    raise VideoError("媒体服务返回 HTTP %d" % response.status)
-                yield response
+                if status not in allowed:
+                    response.close()
+                    raise VideoError("媒体服务返回 HTTP %d" % status)
+                wrapped = _CurlMediaResponse(response)
+                try:
+                    yield wrapped
+                finally:
+                    wrapped.close()
                 return
-        finally:
-            conn.close()
+            if proxy_addr:
+                conn = _ProxyHTTPSConnection(parts.hostname, parts.port or 443,
+                                             proxy=proxy_addr, timeout=NETWORK_TIMEOUT)
+            else:
+                conn = _PublicHTTPSConnection(parts.hostname, parts.port or 443,
+                                              timeout=NETWORK_TIMEOUT)
+            try:
+                conn.request("GET", target, headers=headers)
+                with conn.getresponse() as response:
+                    if response.status in REDIRECT_CODES:
+                        location = response.getheader("Location")
+                        if not location or hop == 4:
+                            raise VideoError("媒体重定向无效或过多")
+                        url = urljoin(parts.geturl(), location)
+                        continue
+                    allowed = (200, 206) if range_header else (200,)
+                    if response.status not in allowed:
+                        raise VideoError("媒体服务返回 HTTP %d" % response.status)
+                    yield response
+                    return
+            finally:
+                conn.close()
+    finally:
+        if session is not None:
+            session.close()
 
 
 def _filename(title, video_id, source_index):
@@ -133,11 +287,13 @@ def _filename(title, video_id, source_index):
 
 
 class VideoJobs:
-    def __init__(self, output_dir, *, inspect=None, open_media=None, open_stream=None):
+    def __init__(self, output_dir, *, inspect=None, open_media=None, open_stream=None,
+                 proxy_getter=None):
         self.output_dir = Path(output_dir).absolute()
-        self._inspect = inspect or hanime.inspect
-        self._open_media = open_media or _open_media
-        self._open_stream = open_stream or _open_media
+        self._proxy_getter = proxy_getter
+        self._inspect = inspect or self._default_inspect
+        self._open_media = open_media or self._default_open_media
+        self._open_stream = open_stream or self._default_open_stream
         self._inspect_slots = threading.BoundedSemaphore(MAX_INSPECTS)
         self._stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
         self._lock = threading.Condition()
@@ -148,6 +304,21 @@ class VideoJobs:
         self._pending = deque()
         self._thread = None
         self._closed = False
+
+    def _proxy(self):
+        try:
+            return str(self._proxy_getter() or "") if self._proxy_getter else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _default_inspect(self, url):
+        return hanime.inspect(url, proxy=self._proxy())
+
+    def _default_open_media(self, media, watch, check, range_header=None):
+        return _open_media(media, watch, check, range_header=range_header, proxy=self._proxy())
+
+    def _default_open_stream(self, media, watch, check, range_header=None):
+        return _open_media(media, watch, check, range_header=range_header, proxy=self._proxy())
 
     def inspect(self, url):
         url = hanime.validate_watch_url(url)
