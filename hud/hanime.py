@@ -126,6 +126,7 @@ class _Page(HTMLParser):
         self.duration_seconds = 0
         self.views = ""
         self.upload_date = ""
+        self.thumbnail = ""
         self.tags = []
         self.sources = []
         self.depth = 0
@@ -162,6 +163,9 @@ class _Page(HTMLParser):
         content = attrs.get("content") or ""
         if prop in ("og:title", "title") and content:
             self.meta_title = content
+        elif prop in ("og:image", "og:image:url", "og:image:secure_url") and content:
+            if not self.thumbnail:
+                self.thumbnail = content
         elif prop in ("og:video", "og:video:url", "og:video:secure_url") and content:
             self.sources.append((content, "MP4", 0, "video/mp4"))
         elif prop in ("og:video:duration", "video:duration", "og:duration") and content:
@@ -316,10 +320,17 @@ def inspect(url, session=None, proxy=""):
                 raise HanimeError("No public media sources found")
             ranked.sort(key=lambda item: (-item[2], item[3]))
             sources = [{"url": item[0], "label": item[1]} for item in ranked]
+            thumbnail = ""
+            if page.thumbnail:
+                try:
+                    thumbnail = validate_thumb_url(urljoin(current, page.thumbnail.strip()))
+                except Exception:  # noqa: BLE001 - 封面链接不合法时留空，不影响播放
+                    thumbnail = ""
             return {
                 "id": video_id,
                 "title": page.title() or video_id,
                 "sources": sources,
+                "thumbnail": thumbnail,
                 "duration": _format_duration(page.duration_seconds),
                 "duration_seconds": page.duration_seconds,
                 "artist": page.artist,

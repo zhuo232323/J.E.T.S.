@@ -2,6 +2,7 @@
 """独立的视频解析缓存与单工作线程下载队列。"""
 import http.client
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -39,6 +40,12 @@ _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 _PLAY_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,64}")
 _RANGE = re.compile(r"bytes=([0-9]{1,15})-([0-9]{0,15})")
 _CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)")
+VIDEO_INDEX_DIR = ".hud"
+VIDEO_INDEX_NAME = "video_index.json"
+VIDEO_SUFFIXES = (".mp4",)
+VIDEO_META_KEYS = ("duration", "duration_seconds", "artist", "tags", "views", "upload_date",
+                   "thumbnail")
+MAX_INDEX = 500
 
 
 class VideoError(ValueError):
@@ -286,10 +293,96 @@ def _filename(title, video_id, source_index):
                               "-%d" % (source_index + 1) if source_index else "")
 
 
+def _index_file(output_dir, index_path=None):
+    """视频元数据索引放在 .hud/ 下，不污染 videos/ 目录（库扫描也不受影响）。"""
+    if index_path:
+        return Path(index_path)
+    return Path(output_dir).parent / VIDEO_INDEX_DIR / VIDEO_INDEX_NAME
+
+
+def _read_index(output_dir, index_path=None):
+    path = _index_file(output_dir, index_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {name: entry for name, entry in data.items()
+            if isinstance(name, str) and isinstance(entry, dict)}
+
+
+def _write_index(output_dir, rows, index_path=None):
+    path = _index_file(output_dir, index_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True),
+                    encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _video_id_from_name(name):
+    match = re.match(r"^H1-([0-9]{1,30})-", name)
+    return match.group(1) if match else ""
+
+
+def _title_from_name(name, video_id):
+    stem = name[:-4] if name.lower().endswith(".mp4") else name
+    prefix = "H1-%s-" % video_id if video_id else ""
+    if prefix and stem.startswith(prefix):
+        stem = stem[len(prefix):]
+    return stem.strip() or name
+
+
+def library_videos(output_dir, index_path=None):
+    """把已下载的 H 站视频整理成库条目；只读 videos/ 与索引，不访问网络。"""
+    output = Path(output_dir)
+    rows = _read_index(output, index_path)
+    try:
+        files = list(output.iterdir())
+    except OSError:
+        return []
+    entries = []
+    for path in files:
+        try:
+            if path.name.startswith(".") or not path.is_file():
+                continue
+            if path.suffix.lower() not in VIDEO_SUFFIXES:
+                continue
+            stat = path.stat()
+        except OSError:
+            continue
+        meta = rows.get(path.name) or {}
+        video_id = str(meta.get("id") or _video_id_from_name(path.name) or "")
+        title = str(meta.get("title") or _title_from_name(path.name, video_id) or path.stem)
+        tags = meta.get("tags") if isinstance(meta.get("tags"), list) else []
+        entries.append({
+            "filename": path.name,
+            "path": str(path),
+            "video_id": video_id,
+            "url": str(meta.get("url") or
+                       ("https://hanime1.me/watch?v=" + video_id if video_id else "")),
+            "title": title,
+            "artist": str(meta.get("artist") or ""),
+            "tags": [str(tag) for tag in tags if str(tag).strip()],
+            "size": stat.st_size,
+            "added_ts": stat.st_mtime,
+            "thumbnail": str(meta.get("thumbnail") or ""),
+            "duration": str(meta.get("duration") or ""),
+            "views": str(meta.get("views") or ""),
+            "upload_date": str(meta.get("upload_date") or ""),
+            "has_meta": bool(meta),
+        })
+    entries.sort(key=lambda row: (-float(row["added_ts"]), row["filename"].lower()))
+    return entries
+
+
 class VideoJobs:
     def __init__(self, output_dir, *, inspect=None, open_media=None, open_stream=None,
-                 proxy_getter=None):
+                 proxy_getter=None, index_path=None):
         self.output_dir = Path(output_dir).absolute()
+        self.index_path = Path(index_path).absolute() if index_path else \
+            self.output_dir.parent / VIDEO_INDEX_DIR / VIDEO_INDEX_NAME
         self._proxy_getter = proxy_getter
         self._inspect = inspect or self._default_inspect
         self._open_media = open_media or self._default_open_media
@@ -297,10 +390,12 @@ class VideoJobs:
         self._inspect_slots = threading.BoundedSemaphore(MAX_INSPECTS)
         self._stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
         self._lock = threading.Condition()
+        self._meta_lock = threading.RLock()
         self._cache = OrderedDict()
         self._plays = OrderedDict()
         self._jobs = OrderedDict()
         self._inputs = {}
+        self._metas = {}
         self._pending = deque()
         self._thread = None
         self._closed = False
@@ -350,7 +445,7 @@ class VideoJobs:
         if not sources:
             raise VideoError("未找到可下载的视频")
         meta = {}
-        for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+        for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date", "thumbnail"):
             if key in data:
                 meta[key] = data[key]
         with self._lock:
@@ -364,7 +459,10 @@ class VideoJobs:
             self._cache.move_to_end(url)
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
-            return self._details(url, *cached[1:])
+            details = self._details(url, *cached[1:])
+            cached_meta = cached[4] if len(cached) > 4 else meta
+        self._remember_meta(video_id, url, title, cached_meta)
+        return details
 
     @staticmethod
     def _details(url, video_id, title, sources, meta=None):
@@ -372,10 +470,76 @@ class VideoJobs:
                 "sources": [{"id": key, "label": item[0]}
                             for key, item in sources.items()]}
         if meta:
-            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date", "thumbnail"):
                 if key in meta:
                     info[key] = meta[key]
         return info
+
+    def _remember_meta(self, video_id, url, title, meta):
+        """解析到作者/TAG/封面后回填到已下载文件的索引，方便离线查看详情。"""
+        meta = dict(meta or {})
+        try:
+            if not self.output_dir.is_dir():
+                return
+            with self._meta_lock:
+                index = _read_index(self.output_dir, self.index_path)
+                changed = False
+                prefix = "H1-%s-" % video_id
+                for name, entry in list(index.items()):
+                    if not name.startswith(prefix):
+                        continue
+                    merged = dict(entry)
+                    merged.update({"id": video_id, "url": url, "title": title})
+                    for key in VIDEO_META_KEYS:
+                        if meta.get(key) not in (None, "", []):
+                            merged[key] = meta[key]
+                    if merged != entry:
+                        index[name] = merged
+                        changed = True
+                # 下载时还没有索引的旧文件也要补一条，否则刷新后又看不到作者/TAG。
+                try:
+                    existing = list(self.output_dir.iterdir())
+                except OSError:
+                    existing = []
+                for path in existing:
+                    if not path.name.startswith(prefix) or not path.is_file():
+                        continue
+                    if path.name in index or path.suffix.lower() not in VIDEO_SUFFIXES:
+                        continue
+                    entry = {"id": video_id, "url": url, "title": title,
+                             "added": path.stat().st_mtime, "size": path.stat().st_size}
+                    for key in VIDEO_META_KEYS:
+                        if meta.get(key) not in (None, "", []):
+                            entry[key] = meta[key]
+                    index[path.name] = entry
+                    changed = True
+                if changed:
+                    _write_index(self.output_dir, index, self.index_path)
+        except OSError:
+            LOG.warning("无法更新视频元数据索引")
+
+    def _remember_file(self, job, info):
+        """下载完成后把视频写入索引；标题/TAG 等来自解析结果。"""
+        try:
+            path = self.output_dir / job["filename"]
+            if not path.is_file():
+                return
+            meta = info.get("meta") or {}
+            entry = {"id": info.get("id") or "", "url": info.get("url") or "",
+                     "title": info.get("title") or job.get("title") or "",
+                     "added": time.time(), "size": path.stat().st_size}
+            for key in VIDEO_META_KEYS:
+                if meta.get(key) not in (None, "", []):
+                    entry[key] = meta[key]
+            with self._meta_lock:
+                index = _read_index(self.output_dir, self.index_path)
+                index[job["filename"]] = entry
+                while len(index) > MAX_INDEX:
+                    oldest = min(index, key=lambda name: float(index[name].get("added") or 0))
+                    index.pop(oldest, None)
+                _write_index(self.output_dir, index, self.index_path)
+        except OSError:
+            LOG.warning("无法写入视频索引")
 
     def snapshot(self):
         with self._lock:
@@ -392,7 +556,7 @@ class VideoJobs:
             cached = self._cache.get(url)
             if not cached or time.monotonic() >= cached[0] or source_id not in cached[3]:
                 raise VideoError("视频源已失效，请重新解析", 409)
-            _, video_id, title, sources, _meta = cached
+            _, video_id, title, sources, meta = cached
             label, media = sources[source_id]
             filename = _filename(title, video_id, list(sources).index(source_id))
             if any(job["status"] not in TERMINAL and job["filename"] == filename
@@ -408,6 +572,8 @@ class VideoJobs:
                    "error": "", "filename": filename}
             self._jobs[ident] = job
             self._inputs[ident] = media
+            self._metas[ident] = {"id": video_id, "url": url, "title": title,
+                                  "meta": dict(meta or {})}
             self._pending.append(ident)
             while len(self._jobs) > MAX_HISTORY:
                 oldest = next(key for key, old in self._jobs.items() if old["status"] in TERMINAL)
@@ -447,7 +613,7 @@ class VideoJobs:
                 "stream_url": "/api/video/stream?token=" + token,
             }
             meta = cached[4] if len(cached) > 4 else {}
-            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date"):
+            for key in ("duration", "duration_seconds", "artist", "tags", "views", "upload_date", "thumbnail"):
                 if meta.get(key):
                     result[key] = meta[key]
             return result
@@ -535,6 +701,7 @@ class VideoJobs:
             job["status"] = "cancelled"
             self._pending.remove(ident)
             del self._inputs[ident]
+            self._metas.pop(ident, None)
         elif job["status"] == "downloading":
             job["status"] = "cancelling"
 
@@ -574,12 +741,16 @@ class VideoJobs:
                 LOG.error("视频任务 %s 异常：%s", ident, type(exc).__name__)
                 error = "视频下载失败"
             finally:
+                info = self._metas.pop(ident, None)
                 with self._lock:
                     if job["status"] == "cancelling":
                         job["status"] = "cancelled"
                     elif job["status"] != "completed":
                         job.update(status="failed", error=error or "视频下载未完成")
                     del self._inputs[ident]
+                    completed = job["status"] == "completed"
+                if completed and info:
+                    self._remember_file(job, info)
 
     def _download(self, job, media):
         deadline = time.monotonic() + DOWNLOAD_SECONDS

@@ -178,6 +178,7 @@
         <div class="row-actions">
           <button class="btn ghost" id="btnLibRefresh">刷新</button>
           <button class="btn ghost" id="btnOpenDownloads">打开目录</button>
+          <button class="btn ghost" id="btnOpenVideos" title="打开已下载的 H 站视频目录（videos/）">视频目录</button>
         </div>
       </div>
       <div class="lib-toolbar">
@@ -199,7 +200,7 @@
         </div>
       </div>
       <div class="lib-filters">
-        <input id="libQuery" type="text" placeholder="筛选：标题 / 车号 / 作者 / TAG" autocomplete="off" spellcheck="false">
+        <input id="libQuery" type="text" placeholder="筛选：标题 / 车号 / 作者 / TAG / 视频" autocomplete="off" spellcheck="false">
         <select id="libSort" title="排序方式">
           <option value="time">按时间</option>
           <option value="id">按车牌号</option>
@@ -286,6 +287,7 @@
         <div class="video-result" id="videoResult" hidden>
           <div class="section-title" id="videoTitle"></div>
           <div class="meta video-meta" id="videoMeta" hidden></div>
+          <div class="tags" id="videoTags" hidden></div>
           <div class="row-actions video-options">
             <label class="meta" for="videoQuality">画质</label>
             <select id="videoQuality"></select>

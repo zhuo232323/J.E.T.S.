@@ -85,6 +85,7 @@ from . import tags as tagbook  # noqa: E402
 from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
 from . import treefix as treefix_tool  # noqa: E402
+from . import video_jobs as video_jobs_tool  # noqa: E402
 from . import hotkey as hotkey_tool  # noqa: E402
 from .download_failures import DownloadFailureStore  # noqa: E402
 from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
@@ -1874,6 +1875,19 @@ class HudApp:
 
     # ---------- 本地库 / 阅读
 
+    def _video_library_entries(self):
+        """已下载的 H 站视频（videos/）也并入本地库；只读文件，不访问网络。"""
+        try:
+            rows = video_jobs_tool.library_videos(ROOT / "videos")
+        except Exception:  # noqa: BLE001
+            LOG.exception("扫描视频目录失败")
+            return []
+        for row in rows:
+            filename = row.get("filename") or ""
+            if filename:
+                row["rel"] = "videos/" + filename
+        return library_index.build_video_items(rows)
+
     def _library_entries(self):
         """扫描下载根目录并合成条目（车号/标题/TAG/日期），列表与去重共用。"""
         base = self.base_dir
@@ -1900,7 +1914,11 @@ class HudApp:
             entry = dict(item)
             entry["cover"] = self._rel(cover) if cover else None
             scanned.append(entry)
-        return library_index.build_items(scanned, albums)
+        items = library_index.build_items(scanned, albums)
+        get_videos = getattr(self, "_video_library_entries", None)
+        if get_videos is not None:
+            items.extend(get_videos())
+        return items
 
     def library(self, sort="time", order="desc", tag="", q=""):
         """本地库列表：车号/标题/TAG/日期 + 排序 + 关键词与 TAG 过滤。"""
@@ -1932,9 +1950,9 @@ class HudApp:
         except (TypeError, ValueError):
             limit = 12
         extra = []
+        seen = set()
         if self.memory is not None:
             try:
-                seen = set()
                 for record in self.memory.albums_snapshot().values():
                     for name in library_index.clean_tags(record.get("tags")):
                         key = tagbook.normalize(name)
@@ -1943,6 +1961,13 @@ class HudApp:
                             extra.append(name)
             except Exception:  # noqa: BLE001
                 LOG.exception("读取本子记忆 TAG 失败")
+        get_videos = getattr(self, "_video_library_entries", None)
+        for item in (get_videos() if get_videos is not None else []):
+            for name in item.get("tags") or []:
+                key = tagbook.normalize(name)
+                if key and key not in seen:
+                    seen.add(key)
+                    extra.append(name)
         return {
             "catalog": tagbook.catalog(),
             "categories": [name for name, _ in tagbook.CATEGORIES],
@@ -5333,11 +5358,19 @@ class HudApp:
     # ---------- 其它
 
     def open_path(self, rel=None, kind="downloads"):
-        if kind == "option":
+        rel_text = str(rel or "").replace("\\", "/")
+        if kind == "videos" or rel_text == "videos":
+            target = ROOT / "videos"
+        elif kind == "option":
             target = OPTION_PATH
         elif kind == "export":
             target = ROOT / "export"
             target.mkdir(exist_ok=True)
+        elif rel_text.startswith("videos/"):
+            name = rel_text[len("videos/"):]
+            if not name or "/" in name or name in (".", ".."):
+                raise ValueError("非法路径：%s" % rel)
+            target = ROOT / "videos" / name
         elif rel:
             target = self._resolve(rel)
         else:

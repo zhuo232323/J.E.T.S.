@@ -6,6 +6,32 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.8.4] - 2026-12-26
+
+### Summary
+
+本地库现在会把已下载的 H 站视频一起列出来（可按标题 / 车号 / 作者 / TAG / 视频筛选、按 TAG 过滤），
+视频详情与搜索页的解析结果都能看到作者与 TAG，点一下即可切到 H 站搜索同类或同作者作品。
+
+### Added
+
+- 本地库合并 `videos/` 下的已下载视频：视频卡片显示缩略图、大小与 `H1-<id>` 车号，支持播放、打开所在位置；
+  库统计与筛选（标题 / 车号 / 作者 / TAG / 视频）覆盖视频，TAG 面板也包含视频 TAG。
+- 视频详情弹窗展示缩略图、时长、作者、播放量、发布日期与可点 TAG，并提供「播放」「打开文件」；
+  首次打开详情时若视频下载时未记录元数据，会重新解析公开页面并回填 `.hud/video_index.json`。
+- 搜索页 H 站视频解析结果里的作者与 TAG 也可点击，直接带着 `query` 切到 H 站搜索。
+- 下载完成的视频自动记录标题、时长、作者、TAG、播放量、发布日期与缩略图，供本地库与详情使用。
+
+### Changed
+
+- 本地库「视频目录」按钮打开 `videos/`；库搜索框占位提示补充「作者 / TAG / 视频」。
+
+### Tests
+
+- 新增 `test_library_video_ui.js`、`test_library_videos_core.py`；扩展 `test_library_index.py`、`test_video_jobs.py`、
+  `test_hanime.py`。
+- 全量回归：86 个 Python 测试文件和 28 个 JavaScript 测试文件全部通过。
+
 ## [2.8.3] - 2026-12-26
 
 ### Summary

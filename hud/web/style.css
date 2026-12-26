@@ -550,6 +550,8 @@ select option { background: #171a26; color: var(--text); }
 }
 .album:hover { transform: translateY(-2px); border-color: rgba(255, 107, 157, 0.45); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4); }
 .album .cover { aspect-ratio: 3 / 4; background: #0e1119 center/cover no-repeat; }
+/* 本地库里的视频卡片：缩略图是 16:9，不再按 3:4 裁掉两侧。 */
+.album[data-kind="video"] .cover { aspect-ratio: 16 / 10; }
 .album .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .album .cover.missing { display: flex; align-items: center; justify-content: center; }
 .album .cover.missing img { display: none; }
@@ -1152,6 +1154,11 @@ pre.diag {
   border-bottom: 1px dashed rgba(255, 107, 157, 0.45);
 }
 .modal .linklike:hover { border-bottom-style: solid; }
+.modal .video-detail-thumb {
+  width: 168px; margin: 2px 0 12px; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+}
+.modal .video-detail-thumb img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
 .modal .modal-actions { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
 .chapter-item {
   display: flex; justify-content: space-between; align-items: center;
@@ -1813,3 +1820,13 @@ pre.diag { margin-top: 8px; max-height: 32vh; }
 .vfilters select { max-width: 160px; }
 .vfilters .vbroad { margin: 0; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
 .video-meta { margin-top: 4px; }
+/* 视频解析结果里的可点作者/TAG：点了切到 H 站搜索同类或同作者作品。 */
+#videoTags { margin-top: 8px; }
+#videoTags .tag-chip {
+  font: inherit; font-size: 11.5px; cursor: pointer;
+  color: #d9b7ff; background: rgba(191, 148, 255, 0.12);
+  border: 1px solid rgba(191, 148, 255, 0.20);
+  padding: 3px 9px; border-radius: 999px;
+  transition: background 0.12s, border-color 0.12s;
+}
+#videoTags .tag-chip:hover { background: rgba(191, 148, 255, 0.24); border-color: rgba(191, 148, 255, 0.42); }

@@ -1555,7 +1555,43 @@ function refreshAlbumDetail(albumId) {
 /* ---------------------------------------------------------------- 库详情 */
 /* 库里每本的详情：作者与 TAG 都能点，点了直接跳到搜索页按对应维度搜。
    本地记忆里没作者/TAG 的老本子，打开时按车号联网补全一次。 */
+/* 视频详情：作者与 TAG 点一下切到「H 站视频」范围，按关键词搜同类或同作者作品。 */
+function videoDetailHtml(item) {
+  const tags = (item.tags || []).map((tag) =>
+    '<button class="tag-chip" type="button" data-hsearch-tag="' + esc(tag) + '">' + esc(tag) + '</button>').join('');
+  const author = item.author
+    ? '<button class="linklike" type="button" data-hsearch-author="' + esc(item.author) + '">' + esc(item.author) + '</button>'
+    : '<span class="dim">未记录</span>';
+  const rows = [
+    ['文件', esc(item.filename || item.rel)],
+    ['车号', item.video_id ? 'H1-' + esc(item.video_id) : '—'],
+    ['大小', esc(item.size_human || '—')],
+    ['时长', esc(item.duration || '—')],
+    ['播放', esc(item.views || '—')],
+    ['日期', esc(item.pub_date || item.added || '—')],
+  ].map((row) => '<div class="detail-row"><span>' + row[0] + '</span><b>' + row[1] + '</b></div>').join('');
+  const thumb = item.thumbnail
+    ? '<div class="video-detail-thumb"><img loading="lazy" src="' + esc(hanimeThumbUrl(item.thumbnail)) + '" alt=""></div>'
+    : '';
+  const actions = [
+    item.url ? '<button class="btn ghost" type="button" data-video-play="' + esc(item.rel) + '">播放</button>' : '',
+    '<button class="btn ghost" type="button" data-lib-open="' + esc(item.rel) + '">打开文件</button>',
+    '<button class="btn ghost" type="button" data-video-enrich="' + esc(item.rel) + '">联网补全</button>',
+    '<button class="btn ghost" type="button" data-lib-close="1">关闭</button>',
+  ].join('');
+  return (
+    '<h2>' + esc(item.title || item.rel) + '</h2>' +
+    thumb +
+    '<div class="modal-sub">作者　' + author + '</div>' +
+    rows +
+    '<div class="tags">' + (tags || '<span class="dim">还没有 TAG，可以点下面的「联网补全」抓一次</span>') + '</div>' +
+    '<div class="meta" id="libDetailNote">点作者或 TAG 可以切到 H 站搜索同类或同作者作品。</div>' +
+    '<div class="modal-actions">' + actions + '</div>'
+  );
+}
+
 function libraryDetailHtml(item) {
+  if (item.kind === 'video') return videoDetailHtml(item);
   const tags = (item.tags || []).map((tag) =>
     '<button class="tag-chip" type="button" data-search-tag="' + esc(tag) + '">' + esc(tag) + '</button>').join('');
   const author = item.author
@@ -1594,6 +1630,12 @@ function showLibraryDetail(rel) {
   state.detailRel = item.rel;
   const requestSeq = ++state.detailRequestSeq;
   openModal(libraryDetailHtml(item));
+  if (item.kind === 'video') {
+    if (item.url && (!item.author || !(item.tags || []).length || !item.thumbnail)) {
+      enrichVideoDetail(item, requestSeq);
+    }
+    return;
+  }
   if (item.id) loadComments(item.id);
   if (item.id && (!item.author || !(item.tags || []).length)) enrichLibraryDetail(item, requestSeq);
 }
@@ -1631,6 +1673,39 @@ async function enrichLibraryDetail(item, requestSeq) {
   }
 }
 
+/* 视频详情缺作者/TAG/封面时按影片链接联网补全一次；解析结果也会回填到本地索引。 */
+async function enrichVideoDetail(item, requestSeq) {
+  const note = $('#libDetailNote');
+  if (note) note.textContent = '正在联网补全作者、TAG 与封面…';
+  try {
+    const result = await api('/api/video/inspect', { url: item.url });
+    const video = result.video || {};
+    const tags = (video.tags && video.tags.length) ? video.tags : (item.tags || []);
+    const merged = Object.assign({}, item, {
+      title: video.title || item.title,
+      artist: video.artist || item.author,
+      author: video.artist || item.author,
+      tags,
+      tag_keys: tags.map((name) => state.tagKeys[name] || name),
+      thumbnail: video.thumbnail || item.thumbnail,
+      duration: video.duration || item.duration,
+      views: video.views || item.views,
+      pub_date: video.upload_date || item.pub_date,
+    });
+    if ($('#modal').classList.contains('hidden') || state.detailRel !== item.rel ||
+        state.detailRequestSeq !== requestSeq) return;
+    const index = state.library.findIndex((entry) => entry.rel === item.rel);
+    if (index >= 0) state.library[index] = merged;
+    openModal(videoDetailHtml(merged));
+    renderLibrary(state.libraryBase);
+    loadLibrary();
+  } catch (e) {
+    if (state.detailRel === item.rel && state.detailRequestSeq === requestSeq && note) {
+      note.textContent = '联网补全失败：' + e.message + '（开 VPN 或稍后再试）';
+    }
+  }
+}
+
 /* 从详情跳到搜索：TAG/作者/作品/角色 → 对应搜索维度。 */
 function jumpSearch(type, value) {
   const query = String(value || '').trim();
@@ -1642,6 +1717,25 @@ function jumpSearch(type, value) {
   syncTagDatalist();
   switchTab('search');
   doSearch();
+}
+
+/* 视频详情的作者/TAG → 切到 H 站范围按关键词搜同类或同作者作品。 */
+function jumpHanimeSearch(value) {
+  const query = String(value || '').trim();
+  if (!query) return;
+  closeModal();
+  if (state.searchScope !== 'hanime') setSearchScope('hanime');
+  const input = $('#q');
+  if (input) input.value = query;
+  switchTab('search');
+  doHanimeSearch();
+}
+
+/* 从本地库播放已下载的视频：复用 H 站播放链路（解析 → 短期令牌流）。 */
+function playLibraryVideo(item) {
+  if (!item || !item.url) { toast('这个视频缺少影片链接，无法播放', 'err'); return; }
+  closeModal();
+  playHanime(item.url, item.title || '');
 }
 
 /* ---------------------------------------------------------------- 下载 */
@@ -2249,10 +2343,18 @@ function renderLibrary(baseDir) {
   if (!grid) return;
   grid.classList.toggle('rows', !showCover);
   const total = state.library.length;
+  const videoTotal = state.library.filter((item) => item.kind === 'video').length;
+  const albumTotal = total - videoTotal;
   const meta = $('#libraryMeta');
   if (meta) {
-    meta.textContent = (items.length === total ? total + ' 个目录' : items.length + ' / ' + total + ' 个目录') +
-      ' · ' + (baseDir || '');
+    const shownVideos = items.filter((item) => item.kind === 'video').length;
+    const albumPart = items.length === total
+      ? albumTotal + ' 个目录'
+      : (items.length - shownVideos) + ' / ' + albumTotal + ' 个目录';
+    const videoPart = videoTotal
+      ? ' + ' + (items.length === total ? videoTotal : shownVideos + ' / ' + videoTotal) + ' 个视频'
+      : '';
+    meta.textContent = albumPart + videoPart + ' · ' + (baseDir || '');
   }
   renderTagPanel(libFacets(scoped));
   const activeNames = state.libFilter.tags.map(libTagName);
@@ -2287,16 +2389,22 @@ function renderLibrary(baseDir) {
     return;
   }
   grid.innerHTML = items.map((item, index) => {
-    const picked = state.selected.has(item.rel);
-    const pick = '<label class="pick" title="选择"><input type="checkbox" data-pick="' +
+    const isVideo = item.kind === 'video';
+    const picked = !isVideo && state.selected.has(item.rel);
+    const pick = isVideo ? '' : '<label class="pick" title="选择"><input type="checkbox" data-pick="' +
       esc(item.rel) + '"' + (picked ? ' checked' : '') + '></label>';
-    const actions = '<button class="mini accent" data-act="read">阅读</button>' +
-      '<button class="mini" data-act="detail">详情</button>' +
-      '<button class="mini" data-act="open">打开</button>' +
-      '<button class="mini" data-act="export">导出</button>';
-    const sub = item.count + ' 张 · ' + esc(item.size_human);
+    const actions = isVideo
+      ? '<button class="mini accent" data-act="play">播放</button>' +
+        '<button class="mini" data-act="detail">详情</button>' +
+        '<button class="mini" data-act="open">打开</button>'
+      : '<button class="mini accent" data-act="read">阅读</button>' +
+        '<button class="mini" data-act="detail">详情</button>' +
+        '<button class="mini" data-act="open">打开</button>' +
+        '<button class="mini" data-act="export">导出</button>';
+    const sub = isVideo ? '视频 · ' + esc(item.size_human) : item.count + ' 张 · ' + esc(item.size_human);
     const badges = [];
-    if (item.id) badges.push('<span class="badge id">JM' + esc(item.id) + '</span>');
+    if (isVideo) badges.push('<span class="badge id">H1-' + esc(item.video_id || '视频') + '</span>');
+    else if (item.id) badges.push('<span class="badge id">JM' + esc(item.id) + '</span>');
     if (item.missing) {
       badges.push('<span class="badge warn" title="按官网页数比对，本地少 ' + item.missing + ' 页">缺 ' +
         esc(item.missing) + ' 页</span>');
@@ -2307,9 +2415,10 @@ function renderLibrary(baseDir) {
     });
     const badgeHtml = badges.length ? '<div class="badges">' + badges.join('') + '</div>' : '';
     const title = item.title || item.rel;
+    const kindAttr = isVideo ? ' data-kind="video"' : '';
     if (!showCover) {
-      const subLine = (item.rel && item.rel !== title ? esc(item.rel) + ' · ' : '') + sub;
-      return '<div class="album row' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '">' +
+      const subLine = (!isVideo && item.rel && item.rel !== title ? esc(item.rel) + ' · ' : '') + sub;
+      return '<div class="album row' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '"' + kindAttr + '>' +
         pick +
         '<div class="idx">' + (index + 1) + '</div>' +
         '<div class="body"><div class="name">' + esc(title) + '</div>' +
@@ -2317,10 +2426,10 @@ function renderLibrary(baseDir) {
         badgeHtml + '</div>' +
         '<div class="row-actions">' + actions + '</div></div>';
     }
-    const cover = item.cover
-      ? '<img loading="lazy" src="/api/thumb?path=' + enc(item.cover) + '&w=360" alt="">'
-      : '';
-    return '<div class="album' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '">' +
+    const cover = isVideo
+      ? (item.thumbnail ? '<img loading="lazy" src="' + esc(hanimeThumbUrl(item.thumbnail)) + '" alt="">' : '')
+      : (item.cover ? '<img loading="lazy" src="/api/thumb?path=' + enc(item.cover) + '&w=360" alt="">' : '');
+    return '<div class="album' + (picked ? ' selected' : '') + '" data-rel="' + esc(item.rel) + '"' + kindAttr + '>' +
       pick +
       '<div class="cover">' + cover + '</div>' +
       '<div class="info"><div class="name">' + esc(title) + '</div>' +
@@ -2497,8 +2606,8 @@ function updateLibrarySelection() {
   });
   const all = $('#libSelectAll');
   if (all) {
-    const visible = libVisible().length;
-    all.checked = visible > 0 && libVisible().every((item) => state.selected.has(item.rel));
+    const visible = libVisible().filter((item) => item.kind !== 'video');
+    all.checked = visible.length > 0 && visible.every((item) => state.selected.has(item.rel));
   }
 }
 
@@ -2936,6 +3045,8 @@ async function inspectVideo() {
   const button = $('#btnVideoResolve'); button.disabled = true;
   $('#videoMessage').hidden = false; $('#videoMessage').textContent = '正在解析链接…';
   $('#videoResult').hidden = true; state.video = null;
+  const tagsBox = $('#videoTags');
+  if (tagsBox) { tagsBox.hidden = true; tagsBox.innerHTML = ''; }
   const playButton = $('#btnVideoPlay');
   if (playButton) playButton.disabled = true;
   try {
@@ -2953,6 +3064,21 @@ async function inspectVideo() {
       if (Array.isArray(v.tags) && v.tags.length) bits.push('标签 ' + v.tags.slice(0, 8).join(' / '));
       metaEl.hidden = !bits.length;
       metaEl.textContent = bits.join(' · ');
+    }
+    const videoTags = $('#videoTags');
+    if (videoTags) {
+      const v = state.video || {};
+      const chips = [];
+      if (v.artist) {
+        chips.push('<button class="tag-chip" type="button" data-hsearch-author="' + esc(v.artist) +
+          '">作者：' + esc(v.artist) + '</button>');
+      }
+      (Array.isArray(v.tags) ? v.tags : []).forEach((tag) => {
+        chips.push('<button class="tag-chip" type="button" data-hsearch-tag="' + esc(tag) + '">' +
+          esc(tag) + '</button>');
+      });
+      videoTags.hidden = !chips.length;
+      videoTags.innerHTML = chips.join('');
     }
     $('#videoQuality').innerHTML = (state.video.sources || []).map((s) => '<option value="' + esc(s.id) + '">' + esc(s.label || s.id) + '</option>').join('');
     $('#videoResult').hidden = !(state.video.sources || []).length;
@@ -5486,6 +5612,15 @@ function bindUI() {
   $('#btnVideoStart').addEventListener('click', startVideoDownload);
   $('#btnVideoPlay').addEventListener('click', playCurrentVideo);
   $('#btnVideoCancel').addEventListener('click', cancelVideoDownload);
+  const videoResult = $('#videoResult');
+  if (videoResult) {
+    videoResult.addEventListener('click', (event) => {
+      const tag = event.target.closest('[data-hsearch-tag]');
+      if (tag) { jumpHanimeSearch(tag.dataset.hsearchTag); return; }
+      const author = event.target.closest('[data-hsearch-author]');
+      if (author) jumpHanimeSearch(author.dataset.hsearchAuthor);
+    });
+  }
   $('#btnSearchForce').addEventListener('click', () => doSearch(true));
   $('#q').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') runSearch(false);
@@ -5625,12 +5760,19 @@ function bindUI() {
     const card = event.target.closest('.album');
     if (!card) return;
     const rel = card.dataset.rel;
+    const item = libraryItemOf(rel);
+    const isVideo = !!(item && item.kind === 'video');
     if (event.target.closest('.pick')) return;
     if (!button) {
-      openReader(rel);
+      if (isVideo) showLibraryDetail(rel);
+      else openReader(rel);
       return;
     }
-    if (button.dataset.act === 'read') openReader(rel);
+    if (button.dataset.act === 'read') {
+      if (isVideo) playLibraryVideo(item);
+      else openReader(rel);
+    }
+    if (button.dataset.act === 'play') playLibraryVideo(item);
     if (button.dataset.act === 'detail') showLibraryDetail(rel);
     if (button.dataset.act === 'open') api('/api/open', { rel }).catch((e) => toast(e.message, 'err'));
     if (button.dataset.act === 'export') showExport(rel);
@@ -5706,12 +5848,26 @@ function bindUI() {
       if (item) enrichLibraryDetail(item);
       return;
     }
+    const htag = event.target.closest('[data-hsearch-tag]');
+    if (htag) { jumpHanimeSearch(htag.dataset.hsearchTag); return; }
+    const hauthor = event.target.closest('[data-hsearch-author]');
+    if (hauthor) { jumpHanimeSearch(hauthor.dataset.hsearchAuthor); return; }
+    const vplay = event.target.closest('[data-video-play]');
+    if (vplay) { playLibraryVideo(libraryItemOf(vplay.dataset.videoPlay)); return; }
+    const venrich = event.target.closest('[data-video-enrich]');
+    if (venrich) {
+      const item = libraryItemOf(venrich.dataset.videoEnrich);
+      if (item) enrichVideoDetail(item, state.detailRequestSeq);
+      return;
+    }
     if (event.target.closest('[data-lib-close]')) closeModal();
   });
 
   $('#libSelectAll').addEventListener('change', (event) => {
     state.selected.clear();
-    if (event.target.checked) libVisible().forEach((item) => state.selected.add(item.rel));
+    if (event.target.checked) {
+      libVisible().forEach((item) => { if (item.kind !== 'video') state.selected.add(item.rel); });
+    }
     updateLibrarySelection();
   });
   $('#btnLibImport').addEventListener('click', openImportModal);
@@ -5759,6 +5915,11 @@ function bindUI() {
     api('/api/open', {}).catch((e) => toast(e.message, 'err')));
   $('#btnOpenDownloads2').addEventListener('click', () =>
     api('/api/open', {}).catch((e) => toast(e.message, 'err')));
+  const btnOpenVideos = $('#btnOpenVideos');
+  if (btnOpenVideos) {
+    btnOpenVideos.addEventListener('click', () =>
+      api('/api/open', { kind: 'videos' }).catch((e) => toast(e.message, 'err')));
+  }
 
   /* 本地库：关键词筛选、排序、TAG 面板 */
   const libQuery = $('#libQuery');

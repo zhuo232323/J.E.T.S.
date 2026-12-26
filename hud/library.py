@@ -194,6 +194,49 @@ def build_items(raw_items, albums=None):
     return items
 
 
+def build_video_items(raw_videos):
+    """raw_videos 来自 video_jobs.library_videos：把已下载的 H 站视频并入本地库。"""
+    items = []
+    for raw in raw_videos or []:
+        filename = str(raw.get("filename") or "")
+        rel = str(raw.get("rel") or ("videos/" + filename))
+        title = str(raw.get("title") or filename or rel).strip()
+        tags = clean_tags(raw.get("tags"))
+        added_ts = float(raw.get("added_ts") or _mtime(raw.get("path")))
+        pub_date = parse_time(raw.get("upload_date"))
+        size = int(raw.get("size") or 0)
+        items.append({
+            "kind": "video",
+            "rel": rel,
+            "path": str(raw.get("path") or ""),
+            "filename": filename,
+            "video_id": str(raw.get("video_id") or ""),
+            "url": str(raw.get("url") or ""),
+            "count": 0,
+            "size": size,
+            "size_human": _fmt_size(size),
+            "cover": None,
+            "thumbnail": str(raw.get("thumbnail") or ""),
+            "id": "",
+            "expect": 0,
+            "missing": 0,
+            "title": title,
+            "album_title": title,
+            "author": str(raw.get("artist") or "").strip(),
+            "tags": tags,
+            "tag_keys": [tagbook.normalize(item) for item in tags],
+            "pub_date": pub_date,
+            "update_date": "",
+            "added": iso_day(added_ts),
+            "ts": date_ts(pub_date) or added_ts,
+            "memory": bool(raw.get("has_meta")),
+            "tagged": bool(tags),
+            "duration": str(raw.get("duration") or ""),
+            "views": str(raw.get("views") or ""),
+        })
+    return items
+
+
 def human_size(size):
     """字节数 -> 列表里同款的可读大小（`18.4 MB`）。"""
     return _fmt_size(size)
@@ -239,7 +282,8 @@ def duplicate_groups(items):
 def _search_haystack(item):
     parts = [
         item.get("rel", ""), item.get("title", ""), item.get("album_title", ""),
-        item.get("author", ""), item.get("id", ""), " ".join(item.get("tags") or []),
+        item.get("author", ""), item.get("id", ""), item.get("video_id", ""),
+        " ".join(item.get("tags") or []),
     ]
     return " ".join(part for part in parts if part)
 
