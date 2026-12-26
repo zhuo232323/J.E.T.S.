@@ -2214,7 +2214,7 @@ class HudApp:
         return titles
 
     def library_tree_organize_scan(self):
-        """只读扫描：目录名要统一的、散图要归并的。"""
+        """只读扫描：目录名要统一的、页号要规范的（保留章节结构）。"""
         with self._treefix_lock:
             items = self._treefix_items()
             try:
@@ -2224,9 +2224,9 @@ class HudApp:
                 raise ValueError(str(exc))
 
     def library_tree_organize(self):
-        """执行整理：目录名统一成「标题 [JM车号]」，本子里的散图/分卷图片归并到根目录。
+        """执行整理：目录名统一成「标题 [JM车号]」，页号规范为 `00001.ext`（保留章节结构）。
 
-        改名和移动都记进 `.hud-treefix/<时间戳>/manifest.json`，restore.py 可还原。
+        改名和页号规范都记进 `.hud-treefix/<时间戳>/manifest.json`，restore.py 可还原。
         下载进行中拒绝执行，避免和下载线程抢同一个目录。
         """
         with self._treefix_lock:
@@ -2239,10 +2239,46 @@ class HudApp:
             except treefix_tool.TreeFixError as exc:
                 raise ValueError(str(exc))
             stats = result.get("stats") or {}
-            LOG.info("整理文件树：改名 %s 个、归并 %s 本 / %s 张图",
-                     stats.get("rename", 0), stats.get("flatten", 0),
-                     stats.get("flatten_images", 0))
+            LOG.info("整理文件树：目录改名 %s 个、页号规范 %s 个目录 / %s 张图",
+                     stats.get("rename", 0), stats.get("renumber", 0),
+                     stats.get("renumber_images", 0))
             self.events.push("library_tree", action="organize", ok=True,
+                             stats=stats, backup=result.get("backup") or "")
+            return result
+
+    def library_tree_maintain_scan(self):
+        """只读合并扫描：修复（重复车号/重复文件/空目录）+ 整理（目录名 + 页号规范）。"""
+        with self._treefix_lock:
+            items = self._treefix_items()
+            try:
+                return treefix_tool.maintain_scan(self.base_dir, items,
+                                                  self._treefix_titles())
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+
+    def library_tree_maintain(self):
+        """一键修复并整理文件树（库页合并按钮 / 旧版「修复」「整理」的合体）。
+
+        顺序：合并重复车号 → 去重同本重复文件 → 清空目录 → 统一目录名 →
+        页号规范为 `00001.ext`（保留章节层级，不拍平）。全部动作记进同一个
+        `.hud-treefix/<时间戳>/` 备份，附清单和 restore.py；下载进行中拒绝执行。
+        """
+        with self._treefix_lock:
+            if library_index.active_downloads() > 0:
+                raise ValueError("正在下载，等当前任务结束再整理文件树")
+            items = self._treefix_items()
+            try:
+                result = treefix_tool.maintain(self.base_dir, items,
+                                               self._treefix_titles())
+            except treefix_tool.TreeFixError as exc:
+                raise ValueError(str(exc))
+            stats = result.get("stats") or {}
+            LOG.info("修复并整理文件树：重复车号 %s 组、去重文件 %s 个、空目录 %s 个、"
+                     "目录改名 %s 个、页号规范 %s 个目录 / %s 张图",
+                     stats.get("dup_groups", 0), stats.get("drop_files", 0),
+                     stats.get("empty_dirs", 0), stats.get("rename", 0),
+                     stats.get("renumber", 0), stats.get("renumber_images", 0))
+            self.events.push("library_tree", action="maintain", ok=True,
                              stats=stats, backup=result.get("backup") or "")
             return result
 

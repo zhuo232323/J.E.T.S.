@@ -1,4 +1,4 @@
-"""离线整理下载目录树：修复（合并重复车号、去重、清空目录）与整理（统一命名、归并散图）。
+"""离线修复并整理下载目录树：修复（合并重复车号、去重、清空目录）与整理（统一命名、规范页号）。
 
 修复与整理都只动「下载目录之内」、且都留退路：
 
@@ -8,11 +8,14 @@
 - **同一个本子内的重复文件**（内容完全相同、路径不同，常见于繁体/简体两份拷贝、
   同一话被下载两次）：保留层级最浅的一份，其余移入隔离区。
 - **空目录**：自底向上删掉一个文件都没有的目录（记录在清单里，可恢复）。
-- **整理**：把目录名统一成「标题 [JM车号]」；把本子里根目录散图和各级分卷子目录的图片
-  归并到本子根目录、按顺序重编号（内容重复的只留一份），库卡片页数与阅读器章节因此一致。
+- **整理**：目录名统一成「标题 [JM车号]」；每个直接放图片的目录（本子根目录或各章节）
+  里的图片名规范成 `00001.webp` 这样的 5 位补零页号。**保留章节/分卷目录结构，不把章节
+  图片拍平到本子根目录**；页号保持原页码、缺页保留空洞（不重排），这样「修复缺失页」
+  仍能按页码对齐；只有混入非数字名或同号不同后缀时才按顺序重编 1..N。
+- **一键修复并整理**（`maintain`）：按 修复 → 整理 顺序，在同一个备份里完成。
 
 所有被移除的文件先移到 `<下载目录>/.hud-treefix/<时间戳>/quarantine/`，
-并写 `manifest.json` + `restore.py`；空目录只记录、不入隔离区（本来就没有内容）。
+改名/移动动作写进 `manifest.json` + `restore.py`；空目录只记录、不入隔离区（本来就没有内容）。
 隔离目录以 `.` 开头，库扫描会跳过，不会出现在库里。
 """
 
@@ -21,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -335,6 +339,8 @@ class _Backup:
                 "moves": sum(1 for a in self.actions if a["op"] == "move"),
                 "dir_moves": sum(1 for a in self.actions if a["op"] == "move_dir"),
                 "rmdirs": sum(1 for a in self.actions if a["op"] == "rmdir"),
+                "renamed_dirs": sum(1 for a in self.actions if a["op"] == "rename_dir"),
+                "renamed_files": sum(1 for a in self.actions if a["op"] == "rename_file"),
             },
         }
         (self.root / "manifest.json").write_text(
@@ -346,7 +352,7 @@ class _Backup:
 
 def _restore_source(base, root):
     return '''# -*- coding: utf-8 -*-
-"""把「一键修复文件树」移走的文件放回去。用法：python restore.py"""
+"""把「修复并整理文件树」改名/移走的文件放回去。用法：python restore.py"""
 import json
 import shutil
 from pathlib import Path
@@ -370,7 +376,7 @@ def unique(target):
 def main():
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     restored = 0
-    # 倒序撤销：改名在最前，归并移动在后，倒着来才能回到原始路径。
+    # 倒序撤销：页号/归并/改名倒着来才能回到原始路径（先还原文件名，再还原目录名）。
     for action in reversed(manifest["actions"]):
         op = action["op"]
         if op == "rmdir":
@@ -391,6 +397,27 @@ def main():
             target = BASE / action["rel"]
             if not source.is_file() or target.exists():
                 print("跳过归并:", action["to"], "->", action["rel"])
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            restored += 1
+            continue
+        if op == "rename_file":
+            source = BASE / action["to"]
+            target = BASE / action["rel"]
+            if not source.is_file() or target.exists():
+                print("跳过页号还原:", action["to"], "->", action["rel"])
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            restored += 1
+            continue
+        if op == "move_base":
+            # 合并重复车号时并进保留目录的独有文件：还原时放回原来的本子目录。
+            source = BASE / action["to"]
+            target = BASE / action["rel"]
+            if not source.is_file() or target.exists():
+                print("跳过合并还原:", action["to"], "->", action["rel"])
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
@@ -481,6 +508,11 @@ def _apply_duplicate_ids(base, groups, backup, report):
                 target = _unique_target(keep_dir / relative)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(path), str(target))
+                backup.actions.append({
+                    "op": "move_base",
+                    "rel": _rel(path, base),
+                    "to": _rel(target, base),
+                })
                 index[digest] = target
                 moved += 1
             leftovers = _walk_files(other_dir)
@@ -549,17 +581,66 @@ def _prune_all_empty(base, backup, report):
         report["empty_removed"] = removed
 
 
-# ---------------------------------------------------------------- 整理（统一目录名 + 归并散图）
+# ---------------------------------------------------------------- 整理（目录改名 + 页号规范，保留章节结构）
 
 
-def _image_dirs_deep(album_dir):
-    """本子里所有「直接放着图片」的子目录（含多级），按路径排序。"""
+def _page_sort_key(path):
+    """图片排序：纯数字页码在前（按数值），其余按文件名。"""
+    match = re.fullmatch(r"(\d+)", Path(path).stem)
+    if match:
+        return (0, int(match.group(1)), Path(path).name.lower())
+    return (1, 0, Path(path).name.lower())
+
+
+def _plan_dir_renumber(dir_path):
+    """一个目录内图片的规范页名：`00001.ext`（5 位补零，保留原页码与缺页空洞）。
+
+    返回 [(旧文件名, 新文件名)]，只含确实要改的。纯数字页码按原值补零；
+    同号不同后缀或混有非数字名时，整目录按排序顺序重编为 1..N。
+    """
+    dir_path = Path(dir_path)
+    try:
+        images = sorted(
+            (child for child in dir_path.iterdir()
+             if child.is_file() and _is_image(child)),
+            key=_page_sort_key,
+        )
+    except OSError:
+        return []
+    if not images:
+        return []
+    numbers = []
+    for path in images:
+        match = re.fullmatch(r"(\d+)", path.stem)
+        if not match:
+            numbers = []
+            break
+        numbers.append(int(match.group(1)))
+    renames = []
+    if numbers and len(set(numbers)) == len(numbers):
+        # 页码保持原值：只补零到统一位数。缺页保留空洞，不把后面的页错位——
+        # 这样「修复缺失页」仍按页码对齐（00043 缺了就补 00043）。
+        width = max(5, len(str(max(numbers))))
+        for path, number in zip(images, numbers):
+            target = "%0*d%s" % (max(width, len(str(number))), number, path.suffix)
+            if path.name != target:
+                renames.append((path.name, target))
+        return renames
+    # 混有非数字名或同号不同后缀：按页码顺序重编为 1..N
+    width = max(5, len(str(len(images))))
+    for index, path in enumerate(images, start=1):
+        target = "%0*d%s" % (width, index, path.suffix)
+        if path.name != target:
+            renames.append((path.name, target))
+    return renames
+
+
+def _image_dirs_all(album_dir):
+    """本子里所有「直接放着图片」的目录（含根目录与各级子目录），按路径排序。"""
     found = []
     for current, dirs, _files in os.walk(album_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         path = Path(current)
-        if path == Path(album_dir):
-            continue
         try:
             if any(_is_image(child) for child in path.iterdir() if child.is_file()):
                 found.append(path)
@@ -582,158 +663,141 @@ def _canonical_album_name(row, titles):
 
 
 def organize_scan(base, items, titles=None):
-    """只读扫描：哪些目录名要统一成「标题 [JM车号]」、哪些本子要把散图归并到根目录。"""
+    """只读扫描：目录名统一成「标题 [JM车号]」、页号规范为 `00001.ext`。
+
+    保留章节/分卷目录结构（不再把章节图片拍平到本子根目录）；页号按原页码补零，
+    缺页保留空洞，供「修复缺失页」按页码对齐。`flattens` 恒为空，仅为兼容旧前端保留。
+    """
     base = Path(base)
     if not base.is_dir():
         raise TreeFixError("下载目录不存在：%s" % base)
     rows = _album_rows(base, items)
+    # 重复车号只规划保留目录的改名：其余目录会被「修复」步骤合并掉，
+    # 两份都按同一目标改名既冲突又会在弹窗里重复列出。
+    skipped = set()
+    for group in _groups_by_id(rows):
+        keep = _pick_keep(group)
+        for row in group:
+            if row["rel"] != keep["rel"]:
+                skipped.add(row["rel"])
     renames = []
-    flattens = []
+    renumbers = []
     for row in rows:
+        if row["rel"] in skipped:
+            continue
         album_dir = base / row["rel"]
-        if not row["id"]:
-            continue
         current_name = row["rel"].split("/")[-1]
-        desired = _canonical_album_name(row, titles)
-        conflict = ""
-        rename = ""
+        desired = _canonical_album_name(row, titles) if row["id"] else ""
         if desired and desired.lower() != current_name.lower():
-            if (base / desired).exists():
-                conflict = "同名目录已存在：%s" % desired
-            else:
-                rename = desired
-        subdirs = _image_dirs_deep(album_dir)
-        if not subdirs:
-            if rename:
+            if not (base / desired).exists():
                 renames.append({"rel": row["rel"], "name": current_name,
-                                "target": rename, "id": row["id"]})
-            continue
-        images = [path for path in _walk_files(album_dir) if _is_image(path)]
-        flattens.append({
-            "rel": row["rel"],
-            "id": row["id"],
-            "name": current_name,
-            "target": rename or current_name,
-            "images": len(images),
-            "subdirs": [_rel(path, album_dir) for path in subdirs][:MAX_LIST],
-            "subdir_count": len(subdirs),
-            "conflict": conflict,
-        })
-        if rename:
-            renames.append({"rel": row["rel"], "name": current_name,
-                            "target": rename, "id": row["id"]})
+                                "target": desired, "id": row["id"]})
+        for dir_path in _image_dirs_all(album_dir):
+            pairs = _plan_dir_renumber(dir_path)
+            if not pairs:
+                continue
+            renumbers.append({
+                "rel": _rel(dir_path, base),
+                "album": row["rel"],
+                "id": row["id"],
+                "count": len(pairs),
+                "renames": [{"from": old, "to": new}
+                            for old, new in pairs][:MAX_LIST],
+            })
     rename_files = len(renames)
-    flat_images = sum(row["images"] for row in flattens)
+    renumber_files = sum(item["count"] for item in renumbers)
     stats = {
         "albums": len(rows),
         "rename": rename_files,
-        "flatten": len(flattens),
-        "flatten_images": flat_images,
-        "subdirs": sum(row["subdir_count"] for row in flattens),
-        "actions": rename_files + len(flattens),
+        "renumber": len(renumbers),
+        "renumber_images": renumber_files,
+        "flatten": 0,
+        "flatten_images": 0,
+        "subdirs": 0,
+        "actions": rename_files + renumber_files,
     }
     return {
         "base": str(base),
         "scanned_at": int(time.time()),
-        "renames": _keep_list(renames),
-        "flattens": _keep_list(flattens),
+        "renames": renames,
+        "renumbers": renumbers,
+        "flattens": [],
         "stats": stats,
         "has_work": bool(stats["actions"]),
     }
 
 
-def _flatten_album(album, base, backup, report):
-    """把本子里的所有图片（根目录散图 + 各级子目录）归并到根目录，顺序重编号。"""
-    album = Path(album)
-    images = [path for path in _walk_files(album) if _is_image(path)]
-    if not images:
-        return
-
-    def order(path):
-        rel = path.relative_to(album)
-        return (0 if len(rel.parts) == 1 else 1, rel.as_posix().lower())
-
-    images.sort(key=order)
-    staging = backup.root / "staging" / _rel(album, base)
-    digests = {}
-    duplicates = 0
-    kept = []
-    for path in images:
-        try:
-            digest = _sha256(path)
-        except OSError:
+def _apply_renumber_dir(dir_path, rel_dir, backup, report):
+    """按规范重命名一个目录里的图片（先全部移进 staging 再落到目标名，避免互相占名）。"""
+    dir_path = Path(dir_path)
+    pairs = _plan_dir_renumber(dir_path)
+    if not pairs:
+        return 0
+    old_names = {old for old, _new in pairs}
+    pending = []
+    for old, new in pairs:
+        source = dir_path / old
+        if not source.is_file():
             continue
-        if digest in digests:
-            target = _unique_target(backup.bin / _rel(path, base))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(path), str(target))
-            backup.actions.append({"op": "move", "rel": _rel(path, base),
-                                   "to": _rel(target, backup.root)})
-            duplicates += 1
+        target = dir_path / new
+        if target.exists() and new not in old_names:
+            report["errors"].append({
+                "rel": "%s/%s" % (rel_dir, old),
+                "error": "目标已存在：%s" % new,
+            })
             continue
-        digests[digest] = True
-        temp = staging / path.relative_to(album)
-        temp.parent.mkdir(parents=True, exist_ok=True)
-        temp = _unique_target(temp)
-        shutil.move(str(path), str(temp))
-        kept.append((path, temp))
-
-    width = max(4, len(str(len(kept))))
+        pending.append((old, new))
+    if not pending:
+        return 0
+    staging = backup.root / "staging" / rel_dir
+    staged = []
     moved = 0
-    for index, (origin, temp) in enumerate(kept, start=1):
-        final = album / ("%0*d%s" % (width, index, temp.suffix.lower()))
-        final = _unique_target(final)
+    try:
+        for old, new in pending:
+            source = dir_path / old
+            temp = _unique_target(staging / old)
+            temp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(temp))
+            staged.append((old, new, temp))
+        for old, new, temp in staged:
+            target = dir_path / new
+            if target.exists():
+                # 理论上不会走到（pre-filter 已排除）；兜底：放回原名。
+                shutil.move(str(temp), str(dir_path / old))
+                report["errors"].append({
+                    "rel": "%s/%s" % (rel_dir, old),
+                    "error": "目标已存在：%s" % new,
+                })
+                continue
+            shutil.move(str(temp), str(target))
+            backup.actions.append({
+                "op": "rename_file",
+                "rel": "%s/%s" % (rel_dir, old),
+                "to": "%s/%s" % (rel_dir, new),
+            })
+            moved += 1
+    except OSError as exc:
+        report["errors"].append({"rel": rel_dir, "error": str(exc)})
+    finally:
+        staging_root = backup.root / "staging"
         try:
-            shutil.move(str(temp), str(final))
-        except OSError as exc:
-            report["errors"].append({"rel": _rel(origin, base), "error": str(exc)})
-            continue
-        backup.actions.append({"op": "flatten", "rel": _rel(origin, base),
-                               "to": _rel(final, base)})
-        moved += 1
-
-    for current, dirs, _files in os.walk(album, topdown=False):
-        path = Path(current)
-        if path == album:
-            continue
-        if any(part.startswith(".") for part in path.relative_to(album).parts):
-            continue
-        try:
-            if not any(path.iterdir()):
-                backup.rmdir(path, _rel(path, base))
-                report["empty_removed"] += 1
+            if staging_root.exists():
+                for current, _dirs, _files in os.walk(staging_root, topdown=False):
+                    path = Path(current)
+                    try:
+                        if not any(path.iterdir()):
+                            path.rmdir()
+                    except OSError:
+                        pass
         except OSError:
-            continue
-    if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
-    if moved or duplicates:
-        report["flattened"].append({
-            "album": _rel(album, base),
-            "images": moved,
-            "duplicates": duplicates,
-        })
+            pass
+    return moved
 
 
-def organize(base, items, titles=None, dry_run=False):
-    """整理文件树：统一目录名为「标题 [JM车号]」、把散图/分卷图片归并到本子根目录。
-
-    所有改名与移动都记进 `.hud-treefix/<时间戳>/manifest.json`，restore.py 可还原。
-    """
-    base = Path(base)
-    plan = organize_scan(base, items, titles)
-    if dry_run:
-        plan["applied"] = False
-        return plan
-    if not plan["has_work"]:
-        plan["applied"] = False
-        plan["report"] = {"renamed": [], "flattened": [], "empty_removed": 0,
-                          "errors": []}
-        return plan
-    backup = _Backup(base)
-    report = {"renamed": [], "flattened": [], "empty_removed": 0, "errors": []}
-    renames = []
+def _run_organize(base, plan, backup, report):
+    """执行目录改名与页号规范（保留章节结构，不改动章节层级）。"""
     rel_after = {}
-    for row in plan["renames"]:
+    for row in plan.get("renames") or []:
         source = base / row["rel"]
         target = base / row["target"]
         if not source.is_dir() or target.exists():
@@ -747,15 +811,43 @@ def organize(base, items, titles=None, dry_run=False):
                                "to": row["target"]})
         report["renamed"].append({"rel": row["rel"], "to": row["target"]})
         rel_after[row["rel"]] = row["target"]
-    for row in plan["flattens"]:
-        rel = rel_after.get(row["rel"], row["rel"])
-        album = base / rel
-        if not album.is_dir():
+    for row in plan.get("renumbers") or []:
+        album_rel = rel_after.get(row["album"], row["album"])
+        rel_dir = row["rel"]
+        if rel_dir == row["album"]:
+            rel_dir = album_rel
+        elif rel_dir.startswith(row["album"] + "/"):
+            rel_dir = album_rel + rel_dir[len(row["album"]):]
+        dir_path = base / rel_dir
+        if not dir_path.is_dir():
             continue
         try:
-            _flatten_album(album, base, backup, report)
+            moved = _apply_renumber_dir(dir_path, rel_dir, backup, report)
         except OSError as exc:
-            report["errors"].append({"rel": rel, "error": str(exc)})
+            report["errors"].append({"rel": rel_dir, "error": str(exc)})
+            continue
+        if moved:
+            report["renumbered"].append({"rel": rel_dir, "images": moved})
+
+
+def organize(base, items, titles=None, dry_run=False):
+    """整理文件树：目录名统一成「标题 [JM车号]」、页号规范为 `00001.ext`（保留章节结构）。
+
+    所有改名都记进 `.hud-treefix/<时间戳>/manifest.json`，restore.py 可还原。
+    """
+    base = Path(base)
+    plan = organize_scan(base, items, titles)
+    if dry_run:
+        plan["applied"] = False
+        return plan
+    if not plan["has_work"]:
+        plan["applied"] = False
+        plan["report"] = {"renamed": [], "renumbered": [], "empty_removed": 0,
+                          "errors": []}
+        return plan
+    backup = _Backup(base)
+    report = {"renamed": [], "renumbered": [], "empty_removed": 0, "errors": []}
+    _run_organize(base, plan, backup, report)
     _prune_all_empty(base, backup, report)
     root = backup.write()
     plan["applied"] = True
@@ -781,6 +873,84 @@ def apply(base, items, dry_run=False):
     _apply_duplicate_ids(base, plan["duplicate_ids"], backup, report)
     _apply_content_dupes(base, plan["content_dupes"], backup, report)
     # 最后统一收一遍空目录（合并/去重之后才出现的空壳）
+    _prune_all_empty(base, backup, report)
+    root = backup.write()
+    plan["applied"] = True
+    plan["report"] = report
+    plan["backup"] = str(root)
+    plan["actions"] = len(backup.actions)
+    return plan
+
+
+# ---------------------------------------------------------------- 合并维护（修复 + 整理）
+
+
+def _merge_stats(fix_stats, org_stats):
+    stats = {
+        "albums": fix_stats.get("albums", org_stats.get("albums", 0)),
+        "dup_groups": fix_stats.get("dup_groups", 0),
+        "dup_dirs": fix_stats.get("dup_dirs", 0),
+        "merge_images": fix_stats.get("merge_images", 0),
+        "drop_files": fix_stats.get("drop_files", 0),
+        "drop_size": fix_stats.get("drop_size", 0),
+        "drop_size_human": fix_stats.get("drop_size_human", "0 B"),
+        "empty_dirs": fix_stats.get("empty_dirs", 0),
+        "rename": org_stats.get("rename", 0),
+        "renumber": org_stats.get("renumber", 0),
+        "renumber_images": org_stats.get("renumber_images", 0),
+    }
+    stats["actions"] = (stats["dup_groups"] + stats["drop_files"]
+                        + stats["empty_dirs"] + stats["rename"]
+                        + stats["renumber_images"])
+    return stats
+
+
+def maintain_scan(base, items, titles=None):
+    """合并扫描：修复（重复车号/重复文件/空目录）+ 整理（目录名 + 页号规范，保留章节）。"""
+    base = Path(base)
+    fix_plan = scan(base, items)
+    org_plan = organize_scan(base, items, titles)
+    stats = _merge_stats(fix_plan["stats"], org_plan["stats"])
+    return {
+        "base": str(base),
+        "scanned_at": int(time.time()),
+        "duplicate_ids": fix_plan["duplicate_ids"],
+        "content_dupes": fix_plan["content_dupes"],
+        "empty_dirs": fix_plan["empty_dirs"],
+        "empty_count": fix_plan["empty_count"],
+        "renames": org_plan["renames"],
+        "renumbers": org_plan["renumbers"],
+        "flattens": [],
+        "stats": stats,
+        "has_work": bool(stats["actions"]),
+    }
+
+
+def maintain(base, items, titles=None, dry_run=False):
+    """一键修复并整理文件树：合并重复车号、去重、清空目录、统一目录名、规范页号。
+
+    保留章节层级（不拍平）；所有动作记进同一个 `.hud-treefix/<时间戳>/` 备份，
+    可整包回滚（restore.py）。dry_run 只返回计划，不动文件。
+    """
+    base = Path(base)
+    plan = maintain_scan(base, items, titles)
+    if dry_run:
+        plan["applied"] = False
+        return plan
+    if not plan["has_work"]:
+        plan["applied"] = False
+        empty = {"merged": [], "deduped": [], "empty_removed": 0,
+                 "renamed": [], "renumbered": [], "errors": []}
+        plan["report"] = empty
+        return plan
+    backup = _Backup(base)
+    report = {"merged": [], "deduped": [], "empty_removed": 0,
+              "renamed": [], "renumbered": [], "errors": []}
+    _apply_duplicate_ids(base, plan["duplicate_ids"], backup, report)
+    _apply_content_dupes(base, plan["content_dupes"], backup, report)
+    # 修复后再按当前目录树重算整理计划（车号/目录可能已变化）。
+    org_plan = organize_scan(base, items, titles)
+    _run_organize(base, org_plan, backup, report)
     _prune_all_empty(base, backup, report)
     root = backup.write()
     plan["applied"] = True

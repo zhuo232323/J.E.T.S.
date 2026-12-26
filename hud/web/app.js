@@ -2737,67 +2737,8 @@ function toggleLibDeleteMenu() {
   if (more) more.setAttribute('aria-expanded', 'true');
 }
 
-/* 重复车号报告里把「张数 / 大小」拼成一行提示。 */
-function duplicateMeta(item) {
-  const parts = [];
-  const count = Number((item && item.count) || 0);
-  const expect = Number((item && item.expect) || 0);
-  if (count) parts.push(count + ' 张');
-  if (expect && expect > count) parts.push('官网 ' + expect + ' 页');
-  if (item && item.size_human) parts.push(item.size_human);
-  return parts.length ? '（' + parts.join(' / ') + '）' : '';
-}
-
-async function openDuplicatesModal() {
-  closeLibDeleteMenu();
-  let report;
-  try {
-    report = await api('/api/library/duplicates');
-  } catch (e) {
-    toast('检查重复车牌号失败：' + e.message, 'err');
-    return;
-  }
-  const groups = (report && report.groups) || [];
-  const removable = Number((report && report.removable) || 0);
-  if (!groups.length) {
-    toast('没有重复车牌号的目录', 'info');
-    return;
-  }
-  const rows = groups.map((group) => {
-    const keep = group.keep || {};
-    const others = group.others || [];
-    return '<div class="dup-group">' +
-      '<div class="dup-head">' + esc(group.id) + (group.title ? ' · ' + esc(group.title) : '') + '</div>' +
-      '<div class="dup-keep">保留：' + esc(keep.rel || '') + duplicateMeta(keep) + '</div>' +
-      '<div class="dup-drop">删除：' +
-      others.map((item) => esc(item.rel || '') + duplicateMeta(item)).join('<br>') + '</div>' +
-      '</div>';
-  }).join('');
-  openModal('<h2>删除重复车牌号本子</h2>' +
-    '<div class="modal-sub">同一车牌号有多个目录时，保留最完整的一份（页数齐全 → 图片多 → 占用大 → 时间新），' +
-    '其余 ' + removable + ' 个目录移入回收站，可从回收站恢复。</div>' +
-    '<div class="pick-list">' + rows + '</div>' +
-    '<div class="modal-actions"><button class="btn ghost" id="dupCancel">取消</button>' +
-    '<button class="btn danger" id="dupOk">移入回收站（' + removable + ' 个）</button></div>');
-  $('#dupCancel').addEventListener('click', closeModal);
-  $('#dupOk').addEventListener('click', async () => {
-    $('#dupOk').disabled = true;
-    try {
-      const result = await api('/api/library/delete-duplicates', {});
-      const deleted = (result && result.deleted) || [];
-      toast('已清理重复本子：' + deleted.length + ' 个（可从回收站恢复）', 'ok');
-      state.selected.clear();
-      await loadLibrary();
-      closeModal();
-    } catch (e) {
-      toast(e.message, 'err');
-      $('#dupOk').disabled = false;
-    }
-  });
-}
-
-/* ---------------------------------------------------------------- 文件树修复（离线） */
-/* 整合原来的「删重复车号 / 清空目录 / 合并文件」：先出计划，用户确认后才动文件。 */
+/* ---------------------------------------------------------------- 文件树修复并整理（离线） */
+/* 合并原「修复文件树」「整理文件树」「删除重复车牌号本子」：先出计划，用户确认后才动文件。 */
 
 function treeFixPlanText(stats) {
   stats = stats || {};
@@ -2805,7 +2746,9 @@ function treeFixPlanText(stats) {
   if (stats.dup_groups) bits.push('重复车号 ' + stats.dup_groups + ' 组');
   if (stats.drop_files) bits.push('同本重复文件 ' + stats.drop_files + ' 个');
   if (stats.empty_dirs) bits.push('空目录 ' + stats.empty_dirs + ' 个');
-  return bits.length ? bits.join('、') : '没有需要修复的内容';
+  if (stats.rename) bits.push('目录改名 ' + stats.rename + ' 个');
+  if (stats.renumber) bits.push('页号规范 ' + stats.renumber + ' 个目录 / ' + (stats.renumber_images || 0) + ' 张');
+  return bits.length ? bits.join('、') : '没有需要整理的内容';
 }
 
 function treeFixList(rows, render) {
@@ -2814,16 +2757,18 @@ function treeFixList(rows, render) {
   return shown;
 }
 
-function treeFixPlanHtml(plan) {
+function treeMaintainPlanHtml(plan) {
   const stats = plan.stats || {};
   const groups = plan.duplicate_ids || [];
   const dupes = plan.content_dupes || [];
   const empties = plan.empty_dirs || [];
   const emptyCount = plan.empty_count || empties.length;
+  const renames = plan.renames || [];
+  const renumbers = plan.renumbers || [];
   const sections = [];
 
   if (groups.length) {
-    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">重复车号（保留一份，独有文件并过去）</div>' +
+    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">重复车号（保留一份，独有文件并过去，其余进隔离区）</div>' +
       treeFixList(groups, (group) => '<div class="dup-group"><div class="dup-head">' + esc(group.id) + '</div>' +
         '<div class="dup-keep">保留：' + esc(group.keep) + '（' + Number(group.keep_images || 0) + ' 张）</div>' +
         '<div class="dup-drop">合并：' + group.others.map((item) =>
@@ -2843,127 +2788,68 @@ function treeFixPlanHtml(plan) {
       '<div class="treefix-empty">' + esc(empties.join('、')) +
       (emptyCount > empties.length ? '…' : '') + '</div></div>');
   }
+  if (renames.length) {
+    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">目录改名（统一成「标题 [JM车号]」）</div>' +
+      treeFixList(renames, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) + '</div>' +
+        '<div class="dup-keep">→ ' + esc(row.target) + '</div></div>') + '</div>');
+  }
+  if (renumbers.length) {
+    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">页号规范（保留章节与页码，只补零成 00001.ext）</div>' +
+      treeFixList(renumbers, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) +
+        '（' + Number(row.count || 0) + ' 张）</div>' +
+        '<div class="dup-keep">' + (row.renames || []).slice(0, 6).map((pair) =>
+          esc(pair.from) + ' → ' + esc(pair.to)).join('<br>') +
+        ((row.renames || []).length > 6 ? '<br>…' : '') + '</div></div>') + '</div>');
+  }
 
   const hasWork = (stats.actions || 0) > 0;
-  openModal('<h2>修复文件树</h2>' +
-    '<div class="modal-sub">离线整理下载目录：合并重复车号、去掉同一本子里内容重复的文件、清掉空目录。' +
-    '被移除的内容先放进 .hud-treefix 隔离区，附 restore.py 可还原；下载进行中不允许执行。</div>' +
+  openModal('<h2>修复并整理文件树</h2>' +
+    '<div class="modal-sub">离线修复并整理下载目录：合并重复车号（保留最完整的一份，独有图片并入、其余进隔离区）、' +
+    '去掉同一本子里内容重复的文件、清掉空目录；目录名统一成「标题 [JM车号]」，页号规范成 00001.ext' +
+    '（保留章节/分卷层级，缺页保留空洞不重排）。所有动作先记进 .hud-treefix 备份，附 restore.py 可还原；下载进行中不允许执行。</div>' +
     '<div class="treefix-stats"><span>重复车号 <b>' + (stats.dup_groups || 0) + '</b></span>' +
     '<span>重复文件 <b>' + (stats.drop_files || 0) + '</b> 个（' + esc(stats.drop_size_human || '0 B') + '）</span>' +
-    '<span>空目录 <b>' + emptyCount + '</b></span></div>' +
-    '<div class="pick-list">' + (hasWork ? sections.join('') : '<div class="empty">文件树很干净，不需要修复</div>') + '</div>' +
+    '<span>空目录 <b>' + emptyCount + '</b></span>' +
+    '<span>目录改名 <b>' + (stats.rename || 0) + '</b></span>' +
+    '<span>页号规范 <b>' + (stats.renumber || 0) + '</b> 个目录 / ' + (stats.renumber_images || 0) + ' 张</span></div>' +
+    '<div class="pick-list">' + (hasWork ? sections.join('') : '<div class="empty">文件树已经很规整，不需要整理</div>') + '</div>' +
     '<div class="modal-actions"><button class="btn ghost" id="treefixCancel">' + (hasWork ? '取消' : '关闭') + '</button>' +
-    (hasWork ? '<button class="btn primary" id="treefixOk">执行修复</button>' : '') + '</div>');
+    (hasWork ? '<button class="btn primary" id="treefixOk">执行修复并整理</button>' : '') + '</div>');
 
   $('#treefixCancel').addEventListener('click', closeModal);
   const ok = $('#treefixOk');
-  if (ok) ok.addEventListener('click', runTreeFix);
+  if (ok) ok.addEventListener('click', runTreeMaintain);
 }
 
-async function openTreeFixModal() {
+async function openTreeMaintainModal() {
   const button = $('#btnTreeFix');
   if (button) { button.disabled = true; button.textContent = '扫描中…'; }
   try {
-    const result = await api('/api/library/tree-scan');
-    treeFixPlanHtml(result.plan || {});
+    const result = await api('/api/library/tree-maintain-scan');
+    treeMaintainPlanHtml(result.plan || {});
   } catch (e) {
     toast('扫描文件树失败：' + e.message, 'err');
   } finally {
-    if (button) { button.disabled = false; button.textContent = '修复文件树…'; }
+    if (button) { button.disabled = false; button.textContent = '修复并整理文件树…'; }
   }
 }
 
-async function runTreeFix() {
+async function runTreeMaintain() {
   const ok = $('#treefixOk');
-  if (ok) { ok.disabled = true; ok.textContent = '修复中…'; }
+  if (ok) { ok.disabled = true; ok.textContent = '整理中…'; }
   try {
-    const result = await api('/api/library/tree-fix', {});
+    const result = await api('/api/library/tree-maintain', {});
     const stats = (result && result.stats) || {};
     const extra = result && result.backup
-      ? '；移走的内容在 ' + result.backup + '（restore.py 可还原）' : '';
-    toast('文件树已修复：' + treeFixPlanText(stats) + extra, 'ok');
+      ? '；备份在 ' + result.backup + '（restore.py 可还原）' : '';
+    toast('文件树已修复并整理：' + treeFixPlanText(stats) + extra, 'ok');
     closeModal();
     state.selected.clear();
     await loadLibrary();
     if ($('#libraryMeta') && state.library.length) refreshRepairScan();
   } catch (e) {
     toast(e.message, 'err');
-    if (ok) { ok.disabled = false; ok.textContent = '执行修复'; }
-  }
-}
-
-function organizePlanText(stats) {
-  stats = stats || {};
-  const bits = [];
-  if (stats.rename) bits.push('目录改名 ' + stats.rename + ' 个');
-  if (stats.flatten) bits.push('归并散图 ' + stats.flatten + ' 本 / ' + (stats.flatten_images || 0) + ' 张');
-  return bits.length ? bits.join('、') : '没有需要整理的内容';
-}
-
-function organizePlanHtml(plan) {
-  const stats = plan.stats || {};
-  const renames = plan.renames || [];
-  const flattens = plan.flattens || [];
-  const hasWork = !!plan.has_work;
-  const sections = [];
-
-  if (renames.length) {
-    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">目录改名（统一成「标题 [JM车号]」）</div>' +
-      treeFixList(renames, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) + '</div>' +
-        '<div class="dup-keep">→ ' + esc(row.target) + '</div></div>') + '</div>');
-  }
-  if (flattens.length) {
-    sections.push('<div class="treefix-sec"><div class="treefix-sec-head">归并散图（本子根目录下按顺序重编号）</div>' +
-      treeFixList(flattens, (row) => '<div class="dup-group"><div class="dup-head">' + esc(row.rel) + '</div>' +
-        '<div class="dup-keep">' + Number(row.images || 0) + ' 张图，来自 ' + Number(row.subdir_count || 0) +
-        ' 个子目录' + (row.conflict ? '（' + esc(row.conflict) + '）' : '') + '</div>' +
-        '<div class="dup-drop">' + (row.subdirs || []).slice(0, 5).map((dir) => esc(dir)).join('<br>') +
-        ((row.subdirs || []).length > 5 ? '<br>…' : '') + '</div></div>') + '</div>');
-  }
-
-  openModal('<h2>整理文件树</h2>' +
-    '<div class="modal-sub">离线整理下载目录：目录名统一成「标题 [JM车号]」，本子里的散图和分卷图片归并到根目录并顺序重编号。' +
-    '所有改名和移动都记进 .hud-treefix 清单（restore.py 可还原）；下载进行中不允许执行。</div>' +
-    '<div class="treefix-stats"><span>目录改名 <b>' + (stats.rename || 0) + '</b></span>' +
-    '<span>归并本子 <b>' + (stats.flatten || 0) + '</b></span>' +
-    '<span>归并图片 <b>' + (stats.flatten_images || 0) + '</b> 张</span></div>' +
-    '<div class="pick-list">' + (hasWork ? sections.join('') : '<div class="empty">文件树已经很规整，不需要整理</div>') + '</div>' +
-    '<div class="modal-actions"><button class="btn ghost" id="organizeCancel">' + (hasWork ? '取消' : '关闭') + '</button>' +
-    (hasWork ? '<button class="btn primary" id="organizeOk">执行整理</button>' : '') + '</div>');
-
-  $('#organizeCancel').addEventListener('click', closeModal);
-  const ok = $('#organizeOk');
-  if (ok) ok.addEventListener('click', runTreeOrganize);
-}
-
-async function openTreeOrganizeModal() {
-  const button = $('#btnTreeOrganize');
-  if (button) { button.disabled = true; button.textContent = '扫描中…'; }
-  try {
-    const result = await api('/api/library/tree-organize-scan');
-    organizePlanHtml(result.plan || {});
-  } catch (e) {
-    toast('扫描文件树失败：' + e.message, 'err');
-  } finally {
-    if (button) { button.disabled = false; button.textContent = '整理文件树…'; }
-  }
-}
-
-async function runTreeOrganize() {
-  const ok = $('#organizeOk');
-  if (ok) { ok.disabled = true; ok.textContent = '整理中…'; }
-  try {
-    const result = await api('/api/library/tree-organize', {});
-    const stats = (result && result.stats) || {};
-    const extra = result && result.backup
-      ? '；被改名/移动的内容清单在 ' + result.backup + '（restore.py 可还原）' : '';
-    toast('文件树已整理：' + organizePlanText(stats) + extra, 'ok');
-    closeModal();
-    await loadLibrary();
-    if ($('#libraryMeta') && state.library.length) refreshRepairScan();
-  } catch (e) {
-    toast(e.message, 'err');
-    if (ok) { ok.disabled = false; ok.textContent = '执行整理'; }
+    if (ok) { ok.disabled = false; ok.textContent = '执行修复并整理'; }
   }
 }
 
@@ -5889,13 +5775,6 @@ function bindUI() {
       deleteSelected();
     });
   }
-  const libMenuDedupe = $('#libMenuDedupe');
-  if (libMenuDedupe) {
-    libMenuDedupe.addEventListener('click', () => {
-      closeLibDeleteMenu();
-      openDuplicatesModal();
-    });
-  }
   document.addEventListener('click', (event) => {
     const menu = $('#libDeleteMenu');
     if (!menu || menu.hidden) return;
@@ -5981,7 +5860,7 @@ function bindUI() {
   $('#btnClearQueue').addEventListener('click', clearQueue);
   if ($('#btnRepairScan')) $('#btnRepairScan').addEventListener('click', startRepairScan);
   if ($('#btnRepairScanStop')) $('#btnRepairScanStop').addEventListener('click', stopRepairScan);
-  if ($('#btnTreeFix')) $('#btnTreeFix').addEventListener('click', openTreeFixModal);
+  if ($('#btnTreeFix')) $('#btnTreeFix').addEventListener('click', openTreeMaintainModal);
   $('#queueList').addEventListener('click', (event) => {
     const button = event.target.closest('[data-cancel-qid]');
     if (button) cancelQueued(button.dataset.cancelQid);
@@ -6144,7 +6023,6 @@ function bindUI() {
   if (libraryCoverToggle) libraryCoverToggle.checked = state.libraryCover !== false;
   $('#setLibraryCover').addEventListener('change', (event) => setLibraryCover(event.target.checked));
   bindBossKeyInput();
-  $('#btnTreeOrganize').addEventListener('click', openTreeOrganizeModal);
   $('#btnSaveSettings').addEventListener('click', saveSettings);
   $('#btnOpenOption').addEventListener('click', () =>
     api('/api/open', { kind: 'option' }).catch((e) => toast(e.message, 'err')));

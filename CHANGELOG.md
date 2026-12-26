@@ -6,6 +6,44 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.9.0] - 2026-12-26
+
+### Summary
+
+本地库把「修复文件树」「整理文件树」「删除重复车牌号本子」三个入口合并成一个「修复并整理文件树…」：
+点一次先出合并计划，确认后一次完成重复车号合并、同本重复文件去重、空目录清理、目录名统一成
+「标题 [JM车号]」与页号规范成 `00001.ext`。整理保留「本子文件夹 / 章节名（如有） / 0000X.ext」
+的层级与页码，不再把章节拍平重编号。
+
+### Changed
+
+- 本地库只保留 `#btnTreeFix`（文案「修复并整理文件树…」）一个入口；旧的 `#btnTreeOrganize` 按钮与
+  库删除菜单里的「删除重复车牌号本子」菜单项已移除，去重并入合并计划一起确认执行。
+- `hud/treefix.py`：`organize_scan` / `organize` 不再把章节图片拍平到本子根目录（`flattens` 恒为空）；
+  改为按目录规范页号（`_plan_dir_renumber` / `_apply_renumber_dir`）：`1.webp → 00001.webp`、
+  `001.webp → 00001.webp`，保留原页码与缺页空洞；非数字文件名按自然顺序重编；重复页号顺延。
+- 存在重复车号时只规划保留目录的改名，其余目录交给修复步骤合并，避免两份改到同一个目标名。
+- 修复合并会把被合并目录里的独有文件记为 `move_base` 动作，`restore.py` 可完整还原（移回原目录并重建空目录）。
+- 新增 `maintain_scan` / `maintain`：一次扫描、一次确认，所有动作记进同一个 `.hud-treefix/<时间戳>/manifest.json`，
+  `restore.py` 可整批还原。
+
+### Added
+
+- 路由：`GET /api/library/tree-maintain-scan`、`POST /api/library/tree-maintain`；旧的 `tree-scan`、`tree-fix`、
+  `tree-organize-scan`、`tree-organize`、`duplicates`、`delete-duplicates` 端点保留兼容，界面不再直接调用。
+- `hud/core.py`：`HudApp.library_tree_maintain_scan()` / `library_tree_maintain()`（下载进行中拒绝）；
+  `library_tree_organize_scan()` / `library_tree_organize()` 改为新语义。
+- `hud/web/app.js`：`treeMaintainPlanHtml` / `openTreeMaintainModal` / `runTreeMaintain`，一个弹窗分区展示
+  重复车号（保留/合并）、同本重复文件、空目录、目录改名与页号规范（每目录 from → to 明细）。
+
+### Tests
+
+- 新增 `test_treefix_maintain.py`；重写 `test_treefix_organize.py`、`test_tree_organize_route.py`、
+  `test_treefix_ui.py`、`test_tree_organize_ui.py`、`test_library_dedupe_ui.js`。
+- 全量回归：87 个 Python 测试文件和 28 个 JavaScript 测试文件全部通过（详见部署说明）。
+- 真实下载库（297 本、约 2.4 万张图）只读扫描：重复车号 0 组、同本重复文件 0、空目录 0、页号需规范 0，
+  仅 10 个目录名需把双空格规范成单空格；按新规则整理后 0 处需再处理（未改动任何图片内容）。
+
 ## [2.8.4] - 2026-12-26
 
 ### Summary
