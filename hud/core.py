@@ -895,6 +895,9 @@ class HudApp:
         self._install_log_handler()
         install_exception_hooks()
         self.events.push("hello", version=VERSION)
+        # 自动登录/签到/测速/记忆清理都要等 VPN 自动恢复有结果再联网：VPN 拉起
+        # 需要几秒，过早联网会走 127.0.0.1 代理直接失败（日志里签到整片 connection refused）。
+        self._vpn_ready = threading.Event()
         self._vpn_resume_async()
         LOG.info(
             "HUD 启动 version=%s python=%s frozen=%s admin=%s root=%s",
@@ -3243,6 +3246,10 @@ class HudApp:
 
     def _memory_verify_gone(self, album_id):
         """反查详情判断本子是否已被官网删除；网络错误返回 None（这次不删）。"""
+        stop = getattr(self, "_prune_stop", None)
+        if stop is not None and stop.is_set():
+            # 正在退出 HUD：不再发起新的详情请求，避免关闭时还卡在网络等待。
+            return None
         try:
             # 复用封面预览的轻量客户端：只试 1 次、单次 5 秒超时，
             # 抽查十几条详情也不会把后台线程拖住。
@@ -3260,6 +3267,10 @@ class HudApp:
         if stop.wait(25):
             return
         while not stop.is_set():
+            # 等 VPN 自动恢复完再反查详情，否则每条都会因代理未就绪而超时/失败。
+            self._wait_vpn_ready(stop=stop)
+            if stop.is_set():
+                return
             try:
                 self.prune_memory()
             except Exception:  # noqa: BLE001
@@ -3297,6 +3308,7 @@ class HudApp:
         if network is None or not network.should_refresh():
             return
         time.sleep(AUTO_NETWORK_DELAY)
+        self._wait_vpn_ready()
         try:
             self.optimize_network_async()
             LOG.info("后台网络测速已启动（缓存过期或线路全部不可用）")
@@ -4335,31 +4347,63 @@ class HudApp:
         return ""
 
     def _vpn_resume_async(self):
-        """退出 HUD 时 VPN 还在跑的，下次进界面自动拉起，避免一进来是系统直连。"""
+        """退出 HUD 时 VPN 还在跑的，下次进界面自动拉起，避免一进来是系统直连。
+
+        没有待恢复标记但开了 auto_start 时也在这里启动（原本要等页面轮询
+        /api/vpn/status 才触发，会与自动登录/签到抢跑）。后台任务通过
+        `_vpn_ready` 等这里出结果再联网。
+        """
+        ready = getattr(self, "_vpn_ready", None)
+        if ready is None:
+            ready = self._vpn_ready = threading.Event()
         vpn = self.vpn
         if vpn is None:
+            ready.set()
             return
+        pending = False
         try:
-            if not vpn.pending_resume():
-                return
+            pending = bool(vpn.pending_resume())
         except Exception:  # noqa: BLE001
             LOG.debug("检查 VPN 自动恢复失败", exc_info=True)
+        auto = False
+        if not pending:
+            try:
+                auto = bool(
+                    vpn.settings.get("auto_start")
+                    and not getattr(self, "_vpn_autostart_done", False)
+                    and not vpn.is_running()
+                    and vpn.installed()
+                    and vpn.sub_path.is_file()
+                )
+            except Exception:  # noqa: BLE001
+                LOG.debug("检查 VPN 自动启动失败", exc_info=True)
+        if not pending and not auto:
+            ready.set()
             return
+        if auto:
+            # 已由这里负责启动，避免页面轮询再触发一次 vpn-autostart。
+            self._vpn_autostart_done = True
 
         def worker():
             time.sleep(2.0)  # 等 HUD 的页面和日志先就绪
             resumed = False
             try:
                 cfg = vpn.settings
-                LOG.info("检测到上次退出时 VPN 正在运行，自动恢复")
+                if pending:
+                    LOG.info("检测到上次退出时 VPN 正在运行，自动恢复")
+                else:
+                    LOG.info("VPN 已开启自动启动，正在启动")
                 vpn.start(tun=bool(cfg.get("tun")), system_proxy=bool(cfg.get("system_proxy")))
                 resumed = True
-                self.events.push("vpn", action="resumed", ok=True, status=vpn.status())
-                LOG.info("VPN 已自动恢复")
+                self.events.push("vpn", action="resumed" if pending else "start",
+                                 ok=True, status=vpn.status())
+                LOG.info("VPN 已自动恢复" if pending else "VPN 已自动启动")
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("自动恢复 VPN 失败：%s", exc)
                 self.events.push("vpn", action="crashed", ok=False, error=str(exc))
-            if resumed:
+            finally:
+                ready.set()
+            if pending and resumed:
                 # 只有真正恢复成功才清标记：自动恢复失败（端口/权限/内核等暂时性故障）
                 # 要留着标记，下次启动还能再试，否则用户会一直停在直连上。
                 try:
@@ -4368,6 +4412,33 @@ class HudApp:
                     LOG.debug("清理 VPN 恢复标记失败", exc_info=True)
 
         threading.Thread(target=worker, name="vpn-resume", daemon=True).start()
+
+    def _wait_vpn_ready(self, timeout=90.0, stop=None):
+        """等启动时的 VPN 自动恢复/自动启动有结果再联网，最多等 timeout 秒。
+
+        没有 VPN、不需要自动启动或已就绪时立即返回 True；传 stop（Event）时
+        收到停止信号也立即返回 False，避免退出 HUD 时被拖住。
+        默认 90 秒：`VpnManager._wait_ready` 自身最长等 35 秒，实测 mihomo 偶尔
+        要 28 秒才就绪，30 秒会卡在边缘。
+        """
+        ready = getattr(self, "_vpn_ready", None)
+        if ready is None or ready.is_set():
+            return True
+        try:
+            timeout = max(0.0, float(timeout))
+        except (TypeError, ValueError):
+            timeout = 90.0
+        deadline = time.monotonic() + timeout
+        while True:
+            if stop is not None and stop.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if ready.wait(min(0.5, remaining)):
+                return True
+        LOG.warning("等待 VPN 自动恢复超时（%.0f 秒），后台任务先继续", timeout)
+        return False
 
     def _vpn_maybe_background(self):
         """状态轮询顺带做两件低频事：订阅到期自动更新、auto_start 自动启动。
@@ -4802,6 +4873,12 @@ class HudApp:
             if not username or not password:
                 self._set_login_state("unconfigured", "")
                 return
+            # 先等 VPN 自动恢复/启动完成：否则登录后的自动签到会走 127.0.0.1 代理失败。
+            ready = getattr(self, "_vpn_ready", None)
+            if ready is not None and not ready.is_set():
+                LOG.info("等待 VPN 自动恢复/启动完成后再自动登录")
+                self._set_login_state("running", "")
+            self._wait_vpn_ready()
             self.login(force=False, auto=True)
         except Exception as e:  # noqa: BLE001
             LOG.warning("自动登录失败: %s", e)
@@ -5042,6 +5119,8 @@ class HudApp:
         if not key:
             LOG.warning("登录成功但没有 uid/username，跳过自动签到")
             return
+        # 手动登录也可能发生在启动后 VPN 还没恢复完的窗口里，等它起来再签到。
+        self._wait_vpn_ready()
         try:
             result = self.checkin.run(key, force=False)
         except Exception as exc:  # noqa: BLE001
