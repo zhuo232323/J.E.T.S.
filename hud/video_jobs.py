@@ -42,7 +42,7 @@ _RANGE = re.compile(r"bytes=([0-9]{1,15})-([0-9]{0,15})")
 _CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,15})-([0-9]{1,15})/([0-9]{1,15}|\*)")
 VIDEO_INDEX_DIR = ".hud"
 VIDEO_INDEX_NAME = "video_index.json"
-VIDEO_SUFFIXES = (".mp4",)
+VIDEO_SUFFIXES = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".flv", ".wmv", ".ts")
 VIDEO_META_KEYS = ("duration", "duration_seconds", "artist", "tags", "views", "upload_date",
                    "thumbnail")
 MAX_INDEX = 500
@@ -327,7 +327,7 @@ def _video_id_from_name(name):
 
 
 def _title_from_name(name, video_id):
-    stem = name[:-4] if name.lower().endswith(".mp4") else name
+    stem = Path(name).stem if Path(name).suffix else name
     prefix = "H1-%s-" % video_id if video_id else ""
     if prefix and stem.startswith(prefix):
         stem = stem[len(prefix):]

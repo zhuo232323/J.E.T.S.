@@ -35,6 +35,7 @@ GET_PATHS = frozenset({
     "/api/tags", "/api/download/queue", "/api/download/failures", "/api/repair/scan", "/api/core",
     "/api/chapters", "/api/pages", "/api/thumb", "/api/cover", "/api/image",
     "/api/comments", "/api/recommend", "/api/video/jobs", "/api/video/play", "/api/video/stream",
+    "/api/video/library", "/api/video/import", "/api/video/local",
     "/api/hanime/thumb",
     "/api/settings", "/api/account", "/api/translate", "/api/cover/settings",
     "/api/memory", "/api/network", "/api/schedule", "/api/proxy/status",
@@ -65,6 +66,8 @@ POST_PATHS = frozenset({
     "/api/library/import/scan", "/api/library/import/run", "/api/open",
     "/api/window", "/api/logs/open", "/api/logs/level", "/api/diagnostics",
     "/api/postprocess", "/api/video/inspect", "/api/video/download", "/api/video/cancel",
+    "/api/video/import/pick", "/api/video/import/pick-folder",
+    "/api/video/import/scan", "/api/video/import/run",
     "/api/hanime/search",
 })
 
@@ -329,10 +332,95 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             stream.__exit__(None, None, None)
 
+    def _video_local(self, query):
+        """输出视频库本地文件，支持浏览器 Range 拖动（本地播放）。"""
+        rel = query.get("rel", "")
+        try:
+            target, total = self.app.video_file(rel)
+        except ValueError as exc:
+            return self._error(str(exc), 404)
+        range_header = self.headers.get("Range") or ""
+        start, end, status, ranged = 0, total - 1, 200, False
+        if range_header.startswith("bytes="):
+            spec = range_header[len("bytes="):].split(",", 1)[0].strip()
+            left, sep, right = spec.partition("-")
+            if sep:
+                try:
+                    if left == "":
+                        length = int(right)
+                        if length > 0:
+                            start = max(0, total - length)
+                            end = total - 1
+                            ranged = True
+                    else:
+                        start = int(left)
+                        end = int(right) if right else total - 1
+                        ranged = True
+                except ValueError:
+                    ranged = False
+        if range_header and not ranged:
+            self._status = 416
+            self.close_connection = True
+            self.send_response(416)
+            self.send_header("Content-Range", "bytes */%d" % total)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if ranged:
+            if total <= 0:
+                start, end = 0, 0
+            else:
+                start = max(0, min(start, total - 1))
+                end = max(start, min(end, total - 1))
+            status = 206
+        length = max(0, end - start + 1) if total > 0 else 0
+        content_type = {
+            ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
+            ".mov": "video/quicktime", ".mkv": "video/x-matroska",
+            ".avi": "video/x-msvideo", ".flv": "video/x-flv",
+            ".wmv": "video/x-ms-wmv", ".ts": "video/mp2t",
+        }.get(target.suffix.lower())
+        content_type = content_type or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        self.close_connection = True
+        self._status = status
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, total))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if length <= 0:
+            return
+        try:
+            with open(target, "rb") as handle:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    data = handle.read(min(STREAM_CHUNK, remaining))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+        except Exception as exc:  # noqa: BLE001 - 响应头已发出，不能再回 JSON
+            if _client_gone(exc):
+                self._status = 499
+            else:
+                self.logger.warning("本地视频输出中断: %s", type(exc).__name__)
+
     def _api_get(self, path, query):
         app = self.app
         if path == "/api/video/stream":
             return self._video_stream(query)
+        if path == "/api/video/local":
+            return self._video_local(query)
+        if path == "/api/video/library":
+            return self._json(app.video_library())
+        if path == "/api/video/import":
+            return self._json({"ok": True, "task": app.video_import_snapshot()})
         if path == "/api/video/jobs":
             return self._json({"ok": True, **self.video_jobs.snapshot()})
         if path == "/api/video/play":
@@ -473,6 +561,20 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("url", ""), body.get("source_id", ""))})
         if path == "/api/video/cancel":
             return self._json({"ok": True, "job": self.video_jobs.cancel(body.get("id", ""))})
+        if path == "/api/video/import/pick":
+            return self._json(app.pick_video_files())
+        if path == "/api/video/import/pick-folder":
+            return self._json(app.pick_video_folder())
+        if path == "/api/video/import/scan":
+            return self._json({"ok": True, **app.analyze_video_import(
+                body.get("paths") or [], body.get("workers", 4))})
+        if path == "/api/video/import/run":
+            items = body.get("items")
+            paths = body.get("paths") or []
+            if not items and paths:
+                items = app.analyze_video_import(paths)["items"]
+            return self._json({"ok": True, "task": app.start_video_import(
+                items or [], body.get("skip_existing", True))})
         if path == "/api/search":
             return self._json({"ok": True, "data": app.search(
                 body.get("query", ""),

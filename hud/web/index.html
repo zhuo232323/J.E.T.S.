@@ -170,6 +170,7 @@
         </div>
       </div>
       <div id="libraryContent" hidden>
+      <div id="libraryMain">
       <div class="row-head">
         <div>
           <div class="section-title">已下载</div>
@@ -178,7 +179,7 @@
         <div class="row-actions">
           <button class="btn ghost" id="btnLibRefresh">刷新</button>
           <button class="btn ghost" id="btnOpenDownloads">打开目录</button>
-          <button class="btn ghost" id="btnOpenVideos" title="打开已下载的 H 站视频目录（videos/）">视频目录</button>
+          <button class="btn ghost" id="btnOpenVideos" title="打开视频库：查看已下载和导入的 H 站视频，与 H 站搜索结果一样的卡片列表">视频库</button>
         </div>
       </div>
       <div class="lib-toolbar">
@@ -229,6 +230,22 @@
         <div class="tag-groups" id="libTagGroups"></div>
       </div>
       <div class="grid" id="libraryGrid"></div>
+      </div>
+      <div id="videoLibraryView" hidden>
+        <div class="row-head">
+          <div>
+            <div class="section-title">视频库</div>
+            <div class="meta" id="videoLibraryMeta">…</div>
+          </div>
+          <div class="row-actions">
+            <button class="btn ghost" id="btnVideoLibBack">返回本地库</button>
+            <button class="btn ghost" id="btnVideoLibRefresh">刷新</button>
+            <button class="btn primary" id="btnVideoLibImport">导入视频…</button>
+          </div>
+        </div>
+        <div class="meta" id="videoLibraryHint" style="margin-bottom:10px"></div>
+        <div class="video-list" id="videoLibraryList"></div>
+      </div>
       </div>
     </section>
 

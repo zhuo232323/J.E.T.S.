@@ -91,6 +91,16 @@ const state = {
   diagText: '',
   importItems: [],
   importScanning: false,
+  /* 视频库视图（已下载/导入的 H 站视频，与搜索同款卡片）与导入视频的扫描/进度。 */
+  videoLibrary: [],
+  videoLibraryBase: '',
+  videoLibraryMeta: null,
+  videoLibraryOpen: false,
+  videoLibraryLoadSeq: 0,
+  videoImportItems: [],
+  videoImportScanning: false,
+  videoImportTask: null,
+  videoImportMeta: null,
   vpn: null,
   vpnGroups: [],
   vpnNodeMode: '',
@@ -1327,8 +1337,9 @@ function openPlayer(streamUrl, title, meta) {
   const current = state.player || {};
   const sources = Array.isArray(current.sources) ? current.sources : [];
   const activeId = current.sourceId || info.source_id || '';
+  const sourceLabel = (info.kind || current.kind) === 'local' ? '本地视频' : '公开视频源';
   $('#playerTitle').textContent = title || '视频播放';
-  $('#playerMeta').textContent = '公开视频源' + (info.label ? ' · ' + info.label : '') +
+  $('#playerMeta').textContent = sourceLabel + (info.label ? ' · ' + info.label : '') +
     (info.expires_in ? ' · 播放令牌 ' + info.expires_in + ' 秒内有效，过期请点「重试」' : '');
   renderPlayerQuality(sources, activeId);
   video.src = streamUrl;
@@ -1380,7 +1391,13 @@ function closePlayer() {
 /* 重新解析并播放当前弹层里的视频（令牌过期/源失效后的「重试」）。 */
 async function retryPlayer() {
   const current = state.player;
-  if (!current || !current.url) { closePlayer(); return; }
+  if (!current) { closePlayer(); return; }
+  if (current.kind === 'local') {
+    if (!current.streamUrl) { closePlayer(); return; }
+    openPlayer(current.streamUrl, current.title || '本地视频', { kind: 'local', label: '本地视频' });
+    return;
+  }
+  if (!current.url) { closePlayer(); return; }
   $('#playerMeta').textContent = '正在重新解析视频源…';
   await playHanime(current.url, current.title || '', current.sourceId);
 }
@@ -1621,7 +1638,8 @@ function libraryDetailHtml(item) {
 }
 
 function libraryItemOf(rel) {
-  return (state.library || []).find((item) => item.rel === rel) || null;
+  return (state.library || []).find((item) => item.rel === rel) ||
+    (state.videoLibrary || []).find((item) => item.rel === rel) || null;
 }
 
 function showLibraryDetail(rel) {
@@ -1696,8 +1714,11 @@ async function enrichVideoDetail(item, requestSeq) {
         state.detailRequestSeq !== requestSeq) return;
     const index = state.library.findIndex((entry) => entry.rel === item.rel);
     if (index >= 0) state.library[index] = merged;
+    const vindex = (state.videoLibrary || []).findIndex((entry) => entry.rel === item.rel);
+    if (vindex >= 0) state.videoLibrary[vindex] = merged;
     openModal(videoDetailHtml(merged));
     renderLibrary(state.libraryBase);
+    renderVideoLibrary();
     loadLibrary();
   } catch (e) {
     if (state.detailRel === item.rel && state.detailRequestSeq === requestSeq && note) {
@@ -1731,11 +1752,364 @@ function jumpHanimeSearch(value) {
   doHanimeSearch();
 }
 
-/* 从本地库播放已下载的视频：复用 H 站播放链路（解析 → 短期令牌流）。 */
+/* 从本地库/视频库播放视频：直接播 videos/ 下的本地文件（支持 Range 拖动），不依赖网络。 */
 function playLibraryVideo(item) {
-  if (!item || !item.url) { toast('这个视频缺少影片链接，无法播放', 'err'); return; }
+  if (!item || !item.rel) { toast('这个视频缺少本地文件，无法播放', 'err'); return; }
   closeModal();
-  playHanime(item.url, item.title || '');
+  const streamUrl = '/api/video/local?rel=' + enc(item.rel);
+  state.player = {
+    kind: 'local',
+    url: '',
+    title: item.title || item.filename || '本地视频',
+    sources: [],
+    sourceId: '',
+    streamUrl,
+  };
+  openPlayer(streamUrl, state.player.title, { kind: 'local', label: '本地视频', mime: item.mime || '' });
+}
+
+/* ---------------------------------------------------------------- 视频库 */
+/* 视频库视图：与 H 站搜索同一套卡片（.result.video-card）；数据来自 videos/ 目录 +
+   .hud/video_index.json，下载的和导入的本地视频都在这里展示。 */
+function setVideoLibraryVisible(show) {
+  const main = $('#libraryMain');
+  const view = $('#videoLibraryView');
+  state.videoLibraryOpen = !!show;
+  if (main) main.hidden = !!show;
+  if (view) view.hidden = !show;
+}
+
+function enterVideoLibrary() {
+  if (!state.adultConfirmed) { enterLibrary(); return; }
+  showLibraryContent();
+  setVideoLibraryVisible(true);
+  loadVideoLibrary();
+}
+
+function leaveVideoLibrary() {
+  setVideoLibraryVisible(false);
+  if (state.library.length) renderLibrary(state.libraryBase);
+}
+
+async function loadVideoLibrary() {
+  const seq = ++state.videoLibraryLoadSeq;
+  const box = $('#videoLibraryList');
+  if (box && !(state.videoLibrary || []).length) {
+    box.innerHTML = '<div class="empty">读取视频库中…</div>';
+  }
+  try {
+    const result = await api('/api/video/library');
+    if (seq !== state.videoLibraryLoadSeq) return;
+    state.videoLibrary = result.items || [];
+    state.videoLibraryBase = result.base_dir || 'videos';
+    state.videoLibraryMeta = {
+      total: Number(result.total || 0),
+      missing: Number(result.meta_missing || 0),
+    };
+    renderVideoLibrary();
+  } catch (e) {
+    if (seq !== state.videoLibraryLoadSeq) return;
+    if (box) box.innerHTML = '<div class="empty">读取视频库失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function videoLibraryCardHtml(item) {
+  const id = item.video_id || item.id || '';
+  const title = item.title || item.filename || ('视频 ' + (id || ''));
+  const thumb = item.thumbnail
+    ? '<img src="' + esc(hanimeThumbUrl(item.thumbnail)) + '" alt="" loading="lazy" decoding="async">'
+    : '';
+  const badges = item.duration ? '<span class="vbadge">' + esc(item.duration) + '</span>' : '';
+  const metaBits = [];
+  if (item.author) metaBits.push('<span>作者 ' + esc(item.author) + '</span>');
+  if (item.views) metaBits.push('<span>' + esc(item.views) + '</span>');
+  if (item.pub_date) metaBits.push('<span>' + esc(item.pub_date) + '</span>');
+  if (item.size_human) metaBits.push('<span>' + esc(item.size_human) + '</span>');
+  if (item.memory === false) metaBits.push('<span style="color:#e0a45e">缺元数据</span>');
+  return '<div class="result video-card" data-lib-rel="' + esc(item.rel || '') +
+    '" data-video-url="' + esc(item.url || '') + '" data-video-id="' + esc(id) +
+    '" data-title="' + esc(title) + '">' +
+    '<div class="vthumb' + (item.thumbnail ? '' : ' missing') + '">' + thumb + badges + '</div>' +
+    '<div class="body"><div class="title">' + esc(title) + '</div>' +
+      (metaBits.length ? '<div class="vmeta">' + metaBits.join('') + '</div>' : '') +
+      '<div class="sub"><span class="aid">hanime1 · ' + esc(id || '未匹配') + '</span>' +
+      '<span class="vurl">' + esc(item.filename || '') + '</span></div></div>' +
+    '<div class="ops">' +
+      '<button class="mini accent" data-vlib="play" title="播放本地视频">播放</button>' +
+      '<button class="mini" data-vlib="detail" title="查看详情、TAG 与作者">详情</button>' +
+      '<button class="mini" data-vlib="copy" title="复制 H 站链接">复制链接</button>' +
+    '</div></div>';
+}
+
+function renderVideoLibrary() {
+  const box = $('#videoLibraryList');
+  if (!box) return;
+  const items = state.videoLibrary || [];
+  const stats = state.videoLibraryMeta || {};
+  const missing = Number(stats.missing != null ? stats.missing
+    : items.filter((item) => item.memory === false).length);
+  const meta = $('#videoLibraryMeta');
+  if (meta) meta.textContent = items.length
+    ? (items.length + ' 个视频' + (missing ? ' · ' + missing + ' 个缺元数据' : ''))
+    : '还没有视频';
+  const hint = $('#videoLibraryHint');
+  if (hint) hint.textContent = !items.length
+    ? '下载 H 站视频，或点右上角「导入视频…」把本地视频加进来。'
+    : (missing
+      ? '有 ' + missing + ' 个视频还没有作者/TAG/封面：点「详情」再点「联网补全」即可写入元数据。'
+      : '与 H 站搜索结果同一套卡片：播放走本地文件；详情里可点作者/TAG 搜同类。');
+  box.innerHTML = items.length ? items.map(videoLibraryCardHtml).join('') : '';
+}
+
+function onVideoLibraryAction(action, row) {
+  const rel = row ? (row.dataset.libRel || '') : '';
+  const item = rel ? libraryItemOf(rel) : null;
+  if (action === 'play' && item) { playLibraryVideo(item); return; }
+  if (action === 'detail' && rel) { showLibraryDetail(rel); return; }
+  if (action === 'copy') copyText(item ? item.url : (row ? row.dataset.videoUrl : ''));
+}
+
+/* 导入视频：本地视频（H 站或别处）复制进 videos/；能识别编号的按编号直接搜 H 站，
+   识别不出的按文件名清理出的标题与时长特征搜索匹配，匹配到就改成 H1-<编号>-<标题>.<后缀>
+   并写入作者/TAG/封面；匹配不到的保留原文件名导入。 */
+function openVideoImportModal() {
+  openModal(
+    '<h2>导入视频</h2>' +
+    '<div class="modal-sub">选本地视频文件或文件夹：文件名能识别出编号（如 H1-409635-…、watch?v=…、[409635] 或开头数字）时直接按编号搜索 H 站；否则按文件名清理出的标题与时长特征搜索匹配。匹配到的会改名为 H1-&lt;编号&gt;-&lt;标题&gt; 并写入作者/TAG/封面，匹配不到的保留原文件名导入。文件会复制进 videos/，不会删除原文件。</div>' +
+    '<textarea id="videoImportPaths" class="modal-textarea" placeholder="每行一个视频文件或文件夹路径，也可以点“选择文件…”/“选择文件夹…”"></textarea>' +
+    '<label class="checkline" style="margin-top:10px"><input id="videoImportSkipExisting" type="checkbox" checked> 跳过已经入库的视频（按文件名、路径与识别出的编号判断）</label>' +
+    '<div class="row-actions" style="margin-top:10px">' +
+      '<button class="btn ghost" id="btnVideoImportPickFiles">选择文件…</button>' +
+      '<button class="btn ghost" id="btnVideoImportPickFolder">选择文件夹…</button>' +
+      '<button class="btn ghost" id="btnVideoImportScan">分析匹配</button>' +
+      '<span class="meta" id="videoImportMeta" style="margin:0"></span>' +
+    '</div>' +
+    '<div id="videoImportPreview"></div>' +
+    '<div class="progress hidden" id="videoImportProgress" style="margin-top:8px"><div class="bar" id="videoImportBar"></div></div>' +
+    '<div class="meta" id="videoImportProgressMeta"></div>' +
+    '<div class="modal-actions">' +
+      '<button class="btn ghost" id="videoImportCancel">关闭</button>' +
+      '<button class="btn primary" id="videoImportRun" disabled>开始导入</button>' +
+    '</div>'
+  );
+  state.videoImportItems = [];
+  state.videoImportTask = null;
+  state.videoImportMeta = null;
+  $('#videoImportCancel').addEventListener('click', closeModal);
+  $('#btnVideoImportPickFiles').addEventListener('click', () => pickVideoImport('files'));
+  $('#btnVideoImportPickFolder').addEventListener('click', () => pickVideoImport('folder'));
+  $('#btnVideoImportScan').addEventListener('click', scanVideoImports);
+  $('#videoImportRun').addEventListener('click', runVideoImport);
+  const paths = $('#videoImportPaths');
+  if (paths) paths.addEventListener('input', () => {
+    if (state.videoImportItems.length) {
+      state.videoImportItems = [];
+      const preview = $('#videoImportPreview');
+      if (preview) preview.innerHTML = '';
+      const run = $('#videoImportRun');
+      if (run) run.disabled = true;
+      const meta = $('#videoImportMeta');
+      if (meta) meta.textContent = '';
+    }
+  });
+  if (paths && paths.focus) paths.focus();
+}
+
+async function pickVideoImport(mode) {
+  try {
+    const endpoint = mode === 'folder' ? '/api/video/import/pick-folder' : '/api/video/import/pick';
+    const result = await api(endpoint, {});
+    const picked = mode === 'folder' ? (result.path ? [result.path] : []) : (result.paths || []);
+    if (!picked.length) return;
+    const box = $('#videoImportPaths');
+    const existing = box.value ? box.value.replace(/\s+$/, '') + '\n' : '';
+    box.value = existing + picked.join('\n');
+    await scanVideoImports();
+  } catch (e) {
+    toast('选择视频失败：' + e.message, 'err');
+  }
+}
+
+function videoImportPaths() {
+  return ($('#videoImportPaths') ? $('#videoImportPaths').value : '')
+    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function videoImportNoteText(item) {
+  if (item.state === 'existing') return '已在视频库：' + (item.existing_target || item.filename || '');
+  if (item.state === 'matched') {
+    const how = (item.match && item.match.how === 'feature-search') ? '标题特征匹配' : '编号匹配';
+    const score = (item.match && item.match.score != null && item.match.how === 'feature-search')
+      ? ' · 相似度 ' + Math.round(Number(item.match.score) * 100) + '%' : '';
+    const extra = item.note ? ' · ' + item.note : '';
+    return how + score + extra;
+  }
+  return item.note || '未匹配：按原文件名导入';
+}
+
+function renderVideoImportPreview(data) {
+  const items = (data && data.items) || [];
+  state.videoImportItems = items;
+  state.videoImportMeta = data || null;
+  const preview = $('#videoImportPreview');
+  const meta = $('#videoImportMeta');
+  const run = $('#videoImportRun');
+  if (meta) {
+    meta.textContent = items.length
+      ? ('共 ' + items.length + ' 个 · 匹配 ' + Number(data.matched || 0) +
+         ' · 未匹配 ' + Number(data.unmatched || 0) + ' · 已在库 ' + Number(data.existing || 0))
+      : '没有找到视频文件（支持 mp4 / m4v / webm / mov / mkv / avi / flv / wmv / ts）';
+  }
+  if (!preview) return;
+  if (!items.length) {
+    preview.innerHTML = '';
+    if (run) run.disabled = true;
+    return;
+  }
+  preview.innerHTML = '<div class="vim-list">' + items.map((item, index) => {
+    const match = item.match || {};
+    const stateName = item.state || 'unmatched';
+    const id = match.id || item.id || '';
+    const title = match.title || item.title_hint || item.filename || '';
+    const badge = stateName === 'existing'
+      ? '<span class="vim-badge existing">已在视频库</span>'
+      : (stateName === 'matched'
+        ? '<span class="vim-badge matched">' + (match.how === 'feature-search' ? '标题匹配' : '编号匹配') + '</span>'
+        : '<span class="vim-badge unmatched">未匹配</span>');
+    const bits = [];
+    if (match.artist) bits.push('作者 ' + esc(match.artist));
+    if (match.duration) bits.push('时长 ' + esc(match.duration));
+    else if (item.duration_text) bits.push('本地 ' + esc(item.duration_text));
+    if (item.size_human) bits.push(esc(item.size_human));
+    const noteText = videoImportNoteText(item);
+    const candidates = (item.candidates || []).slice(0, 3).map((c) =>
+      esc(c.title || c.id || '') + '（' + Math.round((Number(c.score) || 0) * 100) + '%）').join('；');
+    const target = stateName !== 'existing'
+      ? '<div class="vim-target">' + (id ? 'H1-' + esc(id) + '-' : '') + esc(title) + '</div>'
+      : '';
+    return '<div class="vim-row' + (stateName === 'existing' ? ' existing' : '') + '">' +
+      '<input type="checkbox" class="vim-check" data-vimport-index="' + index + '"' +
+      (stateName === 'existing' ? ' disabled' : ' checked') + '>' +
+      '<div class="vim-main">' +
+        '<div class="vim-head"><span class="vim-name">' + esc(item.filename || '') + '</span>' + badge + '</div>' +
+        (bits.length ? '<div class="vim-meta">' + bits.join(' · ') + '</div>' : '') +
+        (id ? '<div class="vim-id">H 站编号 ' + esc(id) + '</div>' : '') +
+        target +
+        '<div class="vim-note">' + esc(noteText) + '</div>' +
+        (candidates ? '<div class="vim-cand">候选：' + candidates + '</div>' : '') +
+      '</div></div>';
+  }).join('') + '</div>';
+  if (run) run.disabled = !items.some((item) => item.state !== 'existing');
+}
+
+async function scanVideoImports() {
+  if (state.videoImportScanning) { toast('分析正在进行，请等待当前分析完成', 'err'); return; }
+  const paths = videoImportPaths();
+  if (!paths.length) { toast('请先选择或填写视频文件/文件夹路径', 'err'); return; }
+  state.videoImportScanning = true;
+  state.videoImportItems = [];
+  const scanBtn = $('#btnVideoImportScan');
+  const meta = $('#videoImportMeta');
+  const preview = $('#videoImportPreview');
+  const run = $('#videoImportRun');
+  if (scanBtn) scanBtn.disabled = true;
+  if (run) run.disabled = true;
+  if (preview) preview.innerHTML = '';
+  if (meta) meta.textContent = '分析匹配中…（能识别编号就直接搜编号，否则按视频标题特征搜 H 站，可能要一会儿）';
+  try {
+    const result = await api('/api/video/import/scan', { paths }, undefined, 1800000);
+    if (!$('#videoImportPaths')) return;
+    renderVideoImportPreview(result);
+  } catch (e) {
+    if ($('#videoImportMeta')) $('#videoImportMeta').textContent = '分析失败：' + e.message;
+    if (!state.videoImportItems.length && meta) meta.textContent = '分析失败：' + e.message;
+    toast('分析视频失败：' + e.message, 'err');
+  } finally {
+    state.videoImportScanning = false;
+    if (scanBtn) scanBtn.disabled = false;
+  }
+}
+
+async function runVideoImport() {
+  const checks = $$('#videoImportPreview [data-vimport-index]:checked');
+  const items = checks.map((box) => {
+    const item = state.videoImportItems[Number(box.dataset.vimportIndex)];
+    return item ? Object.assign({}, item, { path: item.path, match: item.match || null }) : null;
+  }).filter(Boolean);
+  if (!items.length) {
+    toast('请先勾选要导入的视频（没有可导入项时先点“分析匹配”）', 'err');
+    return;
+  }
+  const run = $('#videoImportRun');
+  if (run) run.disabled = true;
+  const wrap = $('#videoImportProgress');
+  if (wrap) wrap.classList.remove('hidden');
+  try {
+    const result = await api('/api/video/import/run', {
+      items,
+      skip_existing: $('#videoImportSkipExisting') ? $('#videoImportSkipExisting').checked : true,
+    });
+    state.videoImportTask = result.task || null;
+    if (state.videoImportTask) updateVideoImportProgress(state.videoImportTask);
+  } catch (e) {
+    toast('开始导入失败：' + e.message, 'err');
+    if (run) run.disabled = false;
+  }
+}
+
+function updateVideoImportProgress(task) {
+  if (!task) return;
+  state.videoImportTask = task;
+  const wrap = $('#videoImportProgress');
+  const bar = $('#videoImportBar');
+  const meta = $('#videoImportProgressMeta');
+  const run = $('#videoImportRun');
+  if (!wrap || !bar || !meta) return;
+  const total = Number(task.total || 0);
+  const done = Number(task.done || 0);
+  wrap.classList.remove('hidden');
+  if (task.state === 'running') {
+    const percent = total > 0 ? Math.round((done / total) * 100) : 6;
+    bar.style.width = Math.max(2, Math.min(100, percent)) + '%';
+    meta.textContent = '导入中 ' + done + ' / ' + total + (task.current ? ' · ' + task.current : '');
+    if (run) run.disabled = true;
+    return;
+  }
+  bar.style.width = '100%';
+  const labels = { success: '导入完成', partial: '部分完成', failed: '导入失败' };
+  meta.textContent = (labels[task.state] || task.state || '已结束') +
+    '：导入 ' + Number(task.imported_count || 0) + ' 个，跳过 ' + Number(task.skipped_count || 0) + ' 个' +
+    ((task.errors || []).length ? '，失败 ' + task.errors.length + ' 个' : '') +
+    (task.elapsed ? ' · 用时 ' + task.elapsed + ' 秒' : '');
+  if (run) run.disabled = true;
+}
+
+function renderVideoImportResult(task) {
+  const preview = $('#videoImportPreview');
+  if (!preview || !task) return;
+  const imported = task.imported || [];
+  const skipped = task.skipped || [];
+  const errors = task.errors || [];
+  if (!imported.length && !skipped.length && !errors.length) return;
+  let html = '<div class="vim-list">';
+  imported.forEach((row) => {
+    html += '<div class="vim-row"><div class="vim-main"><div class="vim-head"><span class="vim-name">' +
+      esc(row.target || row.filename || '') + '</span><span class="vim-badge matched">已导入</span></div>' +
+      '<div class="vim-meta">来源 ' + esc(row.filename || '') +
+      (row.id ? ' · 编号 ' + esc(row.id) : '') + '</div></div></div>';
+  });
+  skipped.forEach((row) => {
+    html += '<div class="vim-row existing"><div class="vim-main"><div class="vim-head"><span class="vim-name">' +
+      esc(row.filename || '') + '</span><span class="vim-badge existing">已跳过</span></div>' +
+      '<div class="vim-meta">' + esc(row.reason || '') + (row.target ? ' · ' + esc(row.target) : '') +
+      '</div></div></div>';
+  });
+  errors.forEach((text) => {
+    html += '<div class="vim-row"><div class="vim-main"><div class="vim-meta" style="color:#ff9a9a">' +
+      esc(text) + '</div></div></div>';
+  });
+  html += '</div>';
+  preview.innerHTML = html;
 }
 
 /* ---------------------------------------------------------------- 下载 */
@@ -2086,6 +2460,7 @@ function showLibraryContent() {
 function enterLibrary() {
   if (state.adultConfirmed) {
     showLibraryContent();
+    if (state.videoLibraryOpen) loadVideoLibrary();
     loadLibrary();
     return;
   }
@@ -5277,7 +5652,10 @@ function handleEvent(event) {
       break;
     case 'library_changed':
       applyLibraryIds(event.ids);
-      if (state.adultConfirmed && $('#tab-library').classList.contains('active')) loadLibrary();
+      if (state.adultConfirmed && $('#tab-library').classList.contains('active')) {
+        loadLibrary();
+        if (state.videoLibraryOpen) loadVideoLibrary();
+      }
       break;
     case 'memory_refresh': {
       if (event.type === 'album' && state.detailId === String(event.id)) {
@@ -5412,6 +5790,24 @@ function handleEvent(event) {
       closeModal();
       loadLibrary();
       break;
+    case 'video_import':
+      updateVideoImportProgress(event.task);
+      break;
+    case 'video_import_done': {
+      updateVideoImportProgress(event.task);
+      renderVideoImportResult(event.task);
+      const imported = Number((event.task && event.task.imported_count) || 0);
+      if (event.task && (event.task.state === 'success' || event.task.state === 'partial')) {
+        toast(imported ? ('视频导入完成：' + imported + ' 个') : '视频导入结束：没有导入新视频',
+          imported ? 'ok' : 'err');
+      } else {
+        const reason = (event.task && event.task.errors && event.task.errors[0]) || '未知错误';
+        toast('视频导入失败：' + reason, 'err');
+      }
+      loadLibrary();
+      if (state.videoLibraryOpen) loadVideoLibrary();
+      break;
+    }
     case 'translate':
       loadTranslate(true);
       break;
@@ -5795,9 +6191,37 @@ function bindUI() {
   $('#btnOpenDownloads2').addEventListener('click', () =>
     api('/api/open', {}).catch((e) => toast(e.message, 'err')));
   const btnOpenVideos = $('#btnOpenVideos');
-  if (btnOpenVideos) {
-    btnOpenVideos.addEventListener('click', () =>
-      api('/api/open', { kind: 'videos' }).catch((e) => toast(e.message, 'err')));
+  if (btnOpenVideos) btnOpenVideos.addEventListener('click', enterVideoLibrary);
+  const btnVideoLibBack = $('#btnVideoLibBack');
+  if (btnVideoLibBack) btnVideoLibBack.addEventListener('click', leaveVideoLibrary);
+  const btnVideoLibRefresh = $('#btnVideoLibRefresh');
+  if (btnVideoLibRefresh) btnVideoLibRefresh.addEventListener('click', loadVideoLibrary);
+  const btnVideoLibImport = $('#btnVideoLibImport');
+  if (btnVideoLibImport) btnVideoLibImport.addEventListener('click', openVideoImportModal);
+  const videoLibraryList = $('#videoLibraryList');
+  if (videoLibraryList) {
+    videoLibraryList.addEventListener('click', (event) => {
+      const row = event.target.closest('.result.video-card');
+      if (!row) return;
+      const button = event.target.closest('[data-vlib]');
+      if (button) { onVideoLibraryAction(button.dataset.vlib, row); return; }
+      onVideoLibraryAction('detail', row);
+    });
+    videoLibraryList.addEventListener('load', (event) => {
+      const img = event.target;
+      if (img && img.matches && img.matches('.vthumb img')) {
+        const box = img.closest('.vthumb');
+        if (box) box.classList.remove('missing');
+      }
+    }, true);
+    videoLibraryList.addEventListener('error', (event) => {
+      const img = event.target;
+      if (img && img.matches && img.matches('.vthumb img')) {
+        const box = img.closest('.vthumb');
+        if (box) box.classList.add('missing');
+        img.style.display = 'none';
+      }
+    }, true);
   }
 
   /* 本地库：关键词筛选、排序、TAG 面板 */

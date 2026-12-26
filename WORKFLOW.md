@@ -93,8 +93,8 @@ git -c http.proxy=http://127.0.0.1:7890 push origin vX.Y.Z
   `Start-Process .\bin\mihomo.exe -ArgumentList "-d",".hud\vpn\runtime","-f",".hud\vpn\runtime\config.yaml" -WindowStyle Hidden`，
   用完 `Get-NetTCPConnection -LocalPort 7890 -State Listen` 取 PID 后 `Stop-Process`。
 - 本地已装提交前钩子（`git config core.hooksPath .githooks`），会拦 `option.yml`、`.hud/`、`logs/`、密钥、二进制。
-- 如用户明确提供 GitHub PAT，从仓库根目录的 `KEY.txt` 读取。对于固定的 AI 编程 GitHub 密钥，**不得写入仓库、工作流、命令参数、URL、Git 配置、日志或发行说明**；每次发布前必须由用户通过安全的进程环境变量/凭据助手注入，助手只读取内存中的值，发布结束清除进程变量。先确认 `origin` 是预期的 GitHub HTTPS 仓库、暂存区没有凭据或用户数据。不要运行会打印凭据的命令，也不要把 PAT 放在 URL、Git 命令参数、配置文件、日志或发行说明里。
-- 一次性推送：在同一个 PowerShell 进程中读入 PAT，生成 `x-access-token:<PAT>` 的 Basic 认证值，通过子进程环境 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` 给 Git 设置仅限 `https://github.com/` 的 `http.https://github.com/.extraHeader`。同时禁用 credential helper、交互提示和 HTTP 重定向。用上述代理推送 `master:main` 和显式版本标签，不使用 `--force`；检查两次的退出码。API 发版用内存中的 Bearer 头，不打印请求头。用后在 `finally` 清除进程变量；若用户提供 `KEY.txt` 并要求用后不落盘，尝试结束后删除这个指定文件，即使推送失败也不保留明文。删除不是撤销，已落盘的 PAT 建议在 GitHub 上撤销。
+- GitHub PAT 固定从仓库根目录的 `KEY.txt` 读取。**`KEY.txt` 用完不要删除**：留在本机仓库根目录，以后发布继续复用这一份；但**绝对不能上传**——不得提交、推送、打包进安装包/压缩包/Release 附件/截图/诊断包/交付说明。`.gitignore` 已忽略 `/KEY.txt`、`.githooks` 也会拦截；每次暂存和发布前再确认 `git status`、`git diff --cached --name-only` 不含 `KEY.txt`。PAT **不得写入仓库、工作流、命令参数、URL、Git 配置、日志或发行说明**；只在发布进程内存中读取，发布结束清除进程变量。先确认 `origin` 是预期的 GitHub HTTPS 仓库、暂存区没有凭据或用户数据。不要运行会打印凭据的命令，也不要把 PAT 放在 URL、Git 命令参数、配置文件、日志或发行说明里。
+- 一次性推送：在同一个 PowerShell 进程中读入 `KEY.txt` 的 PAT，生成 `x-access-token:<PAT>` 的 Basic 认证值，通过子进程环境 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` 给 Git 设置仅限 `https://github.com/` 的 `http.https://github.com/.extraHeader`。同时禁用 credential helper、交互提示和 HTTP 重定向。用上述代理推送 `master:main` 和显式版本标签，不使用 `--force`；检查两次的退出码。API 发版用内存中的 Bearer 头，不打印请求头。用后在 `finally` 清除进程变量，**保留 `KEY.txt` 不删**；一旦发现 `KEY.txt` 内容出现在提交/产物/日志，按第 9 节立即处置并轮换 PAT。
 - GitHub API 用仓库数字 id `1476501417`（路径里带尾点 `J.E.T.S.` 会 404）；建 Release 时
   `make_latest` 必须是字符串 `'true'`，且中文 body 要 `[System.Text.Encoding]::UTF8.GetBytes($json)`。
 
@@ -143,7 +143,7 @@ git -c http.proxy=http://127.0.0.1:7890 push origin vX.Y.Z
   （账号、口令、cookies、代理凭据、CA 路径等）；
 - `.hud/`（登录态、VPN 订阅与运行配置、WebView cookies/缓存、鉴权文件等）；
 - `downloads/`（本地下载库）、`videos/`（本地视频）、`memory/`（记忆库）、`logs/`（会话/任务日志）；
-- `KEY.txt`、GitHub token、私钥/证书容器、订阅地址、明文口令；
+- `KEY.txt`、GitHub token、私钥/证书容器、订阅地址、明文口令（`KEY.txt` 是本机发布凭据，按第 5 节保留在本机复用，绝不进入提交、安装包、压缩包、Release 附件或任何交付物）；
 - 由以上内容派生或粘贴出来的内容（打包进 zip/安装包、上传的截图、诊断报告、提交信息等）。
 
 允许进入安装包的只有：应用源码/文档、`models/`、`bin/` 等无个人数据的运行时、第三方依赖，

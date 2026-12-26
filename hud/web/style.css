@@ -1772,6 +1772,48 @@ pre.diag { margin-top: 8px; max-height: 32vh; }
   .result.video-card .vthumb { flex-basis: 96px; width: 96px; height: 54px; }
   .result.video-card .ops { flex-direction: row; flex-wrap: wrap; }
 }
+#videoLibraryList { display: flex; flex-direction: column; gap: 8px; }
+#videoLibraryList:empty::after {
+  content: "视频库还是空的：下载 H 站视频，或点右上角「导入视频…」把本地视频加进来。";
+  display: block; padding: 22px 12px; text-align: center;
+  color: var(--muted); font-size: 12.5px;
+  border: 1px dashed var(--line); border-radius: 10px;
+}
+
+/* 导入视频：分析匹配结果列表 */
+.vim-list {
+  margin-top: 10px; max-height: 320px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.vim-row {
+  display: flex; gap: 9px; align-items: flex-start;
+  padding: 8px 10px; border-bottom: 1px solid var(--line);
+}
+.vim-row:last-child { border-bottom: 0; }
+.vim-row.existing { opacity: 0.72; }
+.vim-check { flex: 0 0 auto; margin-top: 2px; width: 15px; height: 15px; accent-color: var(--accent); }
+.vim-main { flex: 1; min-width: 0; }
+.vim-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vim-name {
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+}
+.vim-badge {
+  flex: 0 0 auto; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; line-height: 1.5;
+}
+.vim-badge.matched { background: rgba(90, 200, 140, 0.16); color: #8be0ae; }
+.vim-badge.unmatched { background: rgba(255, 180, 80, 0.14); color: #ffcf8a; }
+.vim-badge.existing { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+.vim-meta { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+.vim-id { margin-top: 3px; color: #8fd0ff; font-size: 11.5px; }
+.vim-target {
+  margin-top: 3px; color: var(--text); font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.vim-note { margin-top: 3px; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.vim-cand { margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 
 .player {
   position: fixed; inset: 0; z-index: 90;

@@ -86,6 +86,7 @@ from . import net as net_ext  # noqa: E402
 from . import repair as repair_tool  # noqa: E402
 from . import treefix as treefix_tool  # noqa: E402
 from . import video_jobs as video_jobs_tool  # noqa: E402
+from . import video_import as video_import_tool  # noqa: E402
 from . import hotkey as hotkey_tool  # noqa: E402
 from .download_failures import DownloadFailureStore  # noqa: E402
 from .prefs import Prefs, clean_bool, clean_log_level, clean_network_mode  # noqa: E402
@@ -862,6 +863,8 @@ class HudApp:
         self._min_scale = None
         self.import_task = None
         self._import_lock = threading.Lock()
+        self.video_import_task = None
+        self._video_import_lock = threading.Lock()
         self._import_scan_lock = threading.Lock()
         self._import_meta_lock = threading.RLock()
         self._import_meta_cached = None
@@ -3091,6 +3094,245 @@ class HudApp:
             ],
             "errors": list(task["errors"]),
         }
+
+    # ---------- 视频库 / 导入视频
+
+    def _video_dir(self):
+        return ROOT / "videos"
+
+    def video_library(self):
+        """视频库：videos/ 下已下载和导入的视频（与本地库条目同构，含 rel/大小/作者/TAG）。"""
+        try:
+            rows = video_jobs_tool.library_videos(self._video_dir())
+        except Exception:  # noqa: BLE001
+            LOG.exception("扫描视频目录失败")
+            rows = []
+        missing = 0
+        for row in rows:
+            filename = row.get("filename") or ""
+            if filename:
+                row["rel"] = "videos/" + filename
+            if not row.get("has_meta"):
+                missing += 1
+        entries = library_index.build_video_items(rows)
+        return {
+            "ok": True,
+            "items": entries,
+            "total": len(entries),
+            "meta_missing": missing,
+        }
+
+    def _video_dialog(self, script, timeout_message):
+        """运行一个 PowerShell WinForms 选择框，返回标准输出（调用方解析）。"""
+        if not self.window:
+            raise ValueError("窗口未就绪")
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        powershell = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        try:
+            completed = subprocess.run(
+                [str(powershell), "-NoProfile", "-STA", "-EncodedCommand", encoded],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=180, creationflags=0x08000000,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(timeout_message)
+        return (completed.stdout or "").strip()
+
+    def pick_video_files(self):
+        """弹出系统文件选择框，可多选视频文件（导入视频库）。"""
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+            "$d = New-Object System.Windows.Forms.OpenFileDialog;"
+            "$d.Title = '选择要导入视频库的视频文件（可多选）';"
+            "$d.Multiselect = $true;"
+            "$d.Filter = '视频文件|*.mp4;*.m4v;*.webm;*.mov;*.mkv;*.avi;*.flv;*.wmv;*.ts|所有文件|*.*';"
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {"
+            "[Console]::Out.Write(($d.FileNames -join \"`n\")) }"
+        )
+        output = self._video_dialog(script, "选择视频文件超时")
+        paths = [line.strip() for line in output.splitlines() if line.strip()]
+        return {"paths": paths, "canceled": not paths}
+
+    def pick_video_folder(self):
+        """弹出文件夹选择框（按文件夹导入视频库）。"""
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+            "$d.Description = '选择包含视频文件的文件夹（导入视频库）';"
+            "$d.ShowNewFolderButton = $false;"
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {"
+            "[Console]::Out.Write($d.SelectedPath) }"
+        )
+        path = self._video_dialog(script, "选择文件夹超时")
+        if not path:
+            return {"path": "", "canceled": True}
+        return {"path": path, "canceled": False}
+
+    @staticmethod
+    def _video_import_paths(paths):
+        if isinstance(paths, str):
+            paths = paths.splitlines()
+        if not isinstance(paths, (list, tuple)):
+            raise ValueError("参数错误")
+        result = []
+        for raw in paths:
+            value = str(raw or "").strip().strip('"')
+            if value and value not in result:
+                result.append(value)
+        if not result:
+            raise ValueError("请先选择或填写视频文件/文件夹路径")
+        return result
+
+    def analyze_video_import(self, paths, workers=4):
+        """扫描待导入视频并按编号/标题特征匹配 H 站（只读，不改视频库）。
+
+        用户要求：能识别出数字就按数字搜索，否则按文件名清理出的标题特征搜索匹配。
+        """
+        paths = self._video_import_paths(paths)
+        proxy = ""
+        try:
+            proxy = self.hanime_proxy() or ""
+        except Exception:  # noqa: BLE001
+            proxy = ""
+        report = video_import_tool.scan_videos(
+            paths, self._video_dir(), proxy=proxy, workers=workers)
+        LOG.info("视频导入扫描: 共 %d 个，匹配 %d，未匹配 %d，已存在 %d",
+                 report["total"], report["matched"], report["unmatched"], report["existing"])
+        return report
+
+    def start_video_import(self, items, skip_existing=True):
+        """开始后台导入视频：匹配到编号的统一成 H1-<编号>-<标题> 并写元数据索引。"""
+        if isinstance(skip_existing, str):
+            skip_existing = skip_existing.strip().lower() not in (
+                "0", "false", "no", "off")
+        if not isinstance(items, list):
+            raise ValueError("参数错误")
+        selected = [dict(item) for item in items if isinstance(item, dict) and item.get("path")]
+        if not selected:
+            raise ValueError("没有可导入的视频")
+        with self._video_import_lock:
+            if self.video_import_task and self.video_import_task.get("state") == "running":
+                raise ValueError("已有视频导入任务在运行")
+            task = {
+                "id": time.strftime("%Y%m%d-%H%M%S"),
+                "state": "running",
+                "items": selected,
+                "skip_existing": bool(skip_existing),
+                "current": "",
+                "done": 0,
+                "total": len(selected),
+                "imported": [],
+                "skipped": [],
+                "errors": [],
+                "started": time.time(),
+                "finished": None,
+            }
+            self.video_import_task = task
+            LOG.info("创建视频导入任务 %s: %d 个文件", task["id"], len(selected))
+            self.events.push("video_import", task=self._video_import_snapshot(task))
+            threading.Thread(
+                target=self._video_import_worker, args=(task,), daemon=True,
+                name="video-import-%s" % task["id"],
+            ).start()
+            return self._video_import_snapshot(task)
+
+    def _video_import_worker(self, task):
+        token = set_request_id("vi-" + task["id"][-6:])
+        try:
+            def progress(done, total, current):
+                task["current"] = current
+                task["done"] = int(done)
+                task["total"] = int(total)
+                self.events.push("video_import", task=self._video_import_snapshot(task))
+
+            result = video_import_tool.import_videos(
+                task["items"], self._video_dir(),
+                skip_existing=task["skip_existing"],
+                on_progress=progress,
+            )
+            task["imported"] = result["imported"]
+            task["skipped"] = result["skipped"]
+            task["errors"].extend(result["errors"])
+            task["done"] = result["total"]
+            task["total"] = result["total"]
+            if result["imported"] and not result["errors"]:
+                task["state"] = "success"
+            elif result["imported"]:
+                task["state"] = "partial"
+            else:
+                task["state"] = "failed"
+            LOG.info("视频导入任务 %s 结束: state=%s 导入=%d 跳过=%d 错误=%d",
+                     task["id"], task["state"], len(result["imported"]),
+                     len(result["skipped"]), len(result["errors"]))
+        except Exception as exc:  # noqa: BLE001
+            task["errors"].append("%s: %s" % (type(exc).__name__, exc))
+            task["state"] = "failed"
+            LOG.exception("视频导入任务失败 %s", task["id"])
+        finally:
+            task["finished"] = time.time()
+            task["current"] = ""
+            self.events.push("video_import_done", task=self._video_import_snapshot(task))
+            self._publish_library_change("视频导入结束")
+            reset_request_id(token)
+
+    @staticmethod
+    def _video_import_snapshot(task):
+        if not task:
+            return None
+        imported = task.get("imported") or []
+        skipped = task.get("skipped") or []
+        return {
+            "id": task["id"],
+            "state": task["state"],
+            "current": task["current"],
+            "done": task["done"],
+            "total": task["total"],
+            "imported_count": len(imported),
+            "skipped_count": len(skipped),
+            "imported": [{
+                "source": row.get("source"),
+                "filename": row.get("filename"),
+                "target": row.get("target"),
+                "id": row.get("id"),
+                "title": row.get("title"),
+                "size": row.get("size"),
+                "matched": row.get("matched"),
+                "url": row.get("url"),
+            } for row in imported],
+            "skipped": [{
+                "source": row.get("source"),
+                "filename": row.get("filename"),
+                "target": row.get("target"),
+                "reason": row.get("reason"),
+            } for row in skipped],
+            "errors": list(task.get("errors") or []),
+            "elapsed": round((task.get("finished") or time.time()) - task["started"], 1),
+        }
+
+    def video_import_snapshot(self):
+        """当前（或最近一次）视频导入任务快照。"""
+        return self._video_import_snapshot(getattr(self, "video_import_task", None))
+
+    def video_file(self, rel):
+        """定位视频库中的视频文件（只允许 videos/ 下的一层文件名）。"""
+        value = str(rel or "").strip().replace("\\", "/")
+        if value.startswith("videos/"):
+            value = value[len("videos/"):]
+        if not value or "/" in value or value in (".", "..") or Path(value).name != value:
+            raise ValueError("参数错误")
+        if Path(value).suffix.lower() not in video_jobs_tool.VIDEO_SUFFIXES:
+            raise ValueError("不是视频文件")
+        target = self._video_dir() / value
+        try:
+            resolved = target.resolve()
+            root = self._video_dir().resolve()
+        except OSError:
+            raise ValueError("视频不存在")
+        if resolved.parent != root or not resolved.is_file():
+            raise ValueError("视频不存在")
+        return resolved, resolved.stat().st_size
 
     def chapters(self, rel):
         folder = self._resolve(rel)

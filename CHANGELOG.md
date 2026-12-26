@@ -6,6 +6,62 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.10.0] - 2026-12-26
+
+### Summary
+
+本地库的「视频目录」升级成「视频库」：点进去是与 H 站搜索结果同一套卡片的视频列表，展示 `videos/`
+里已下载和导入的视频（封面、时长、作者、播放量、日期、大小），可播放本地文件、看详情、复制链接，
+详情里照样能点作者/TAG 跳到 H 站搜索。新增「导入视频…」：选本地视频文件或文件夹后先分析匹配——
+文件名能识别出编号（`H1-<编号>-…`、`watch?v=<编号>`、`[<编号>]`、或开头连续数字）就直接按编号搜 H 站；
+识别不出编号的按文件名清理出的标题与视频时长特征搜索匹配；匹配到的改名为 `H1-<编号>-<标题>.<后缀>` 并写入
+作者/TAG/封面/时长，匹配不到的保留原文件名导入；文件复制进 `videos/`，不删除原文件，已在库的自动跳过。
+工作流同时更新：`KEY.txt` 用完保留在本机复用，但绝不提交、推送或打包。
+
+### Added
+
+- `hud/video_import.py`：导入视频全流程——MP4 盒子解析（`mvhd`/`tkhd` 读时长与宽高，不依赖 ffprobe）、
+  编号识别（`H1-409635-…`、`H1-…-<标题>-<序号>`、`hanime1.me/watch?v=`、`[409635]`、开头数字）、
+  标题清理（去站名/扩展名/画质/中字等水印词）、H 站搜索匹配（编号直接搜编号；无编号按标题搜索并用
+  `difflib` 相似度 + 时长差打分，阈值 0.52）、复制入库、`H1-<编号>-<标题>.<后缀>` 改名、
+  `.hud/video_index.json` 元数据写入、已入库判断（文件名/路径/编号）与跳过。
+- `hud/core.py`：`_video_dir`、`video_library`（改用 `video_jobs.library_videos` + `library.build_video_items`，
+  补 `rel`、`memory`、`meta_missing`）、`_video_dialog` / `pick_video_files` / `pick_video_folder`、
+  `_video_import_paths`、`analyze_video_import`、`start_video_import` / `_video_import_worker` /
+  `_video_import_snapshot` / `video_import_snapshot`、`video_file`（只允许 `videos/` 下一层视频文件）。
+  事件：`video_import`（进度）、`video_import_done`（结束并刷新库）。
+- `hud/server.py`：GET `/api/video/library`、`/api/video/import`（导入快照）、`/api/video/local`（本地视频流，
+  支持 Range / 206 / 416）；POST `/api/video/import/pick`、`/api/video/import/pick-folder`、
+  `/api/video/import/scan`、`/api/video/import/run`；同步 `GET_PATHS` / `POST_PATHS`。
+- `hud/web/app.js`：视频库视图（`enterVideoLibrary` / `leaveVideoLibrary` / `loadVideoLibrary` /
+  `videoLibraryCardHtml` / `renderVideoLibrary` / `onVideoLibraryAction`）、导入弹窗
+  （`openVideoImportModal` / `pickVideoImport` / `scanVideoImports` / `runVideoImport` /
+  `updateVideoImportProgress` / `renderVideoImportResult` / `renderVideoImportPreview`）、
+  `handleEvent` 的 `video_import` / `video_import_done` 分支、`bindUI` 中视频库与导入的全部绑定；
+  `playLibraryVideo` 改走 `/api/video/local` 本地播放（不依赖 H 站令牌），播放器标注「本地视频」。
+- `hud/web/index.html`：库页 `#btnOpenVideos` 文案改「视频库」，`#libraryContent` 内新增 `#libraryMain`
+  包裹与 `#videoLibraryView` 视图（`#videoLibraryMeta`、`#btnVideoLibBack`、`#btnVideoLibRefresh`、
+  `#btnVideoLibImport`、`#videoLibraryHint`、`#videoLibraryList`）。
+- `hud/web/style.css`：`#videoLibraryList`、导入预览 `.vim-*` 样式。
+
+### Changed
+
+- `hud/video_jobs.py`：`VIDEO_SUFFIXES` 扩展为 `mp4/m4v/webm/mov/mkv/avi/flv/wmv/ts`；`_title_from_name`
+  改用 `Path.stem`，避免带点的文件名截断标题。
+- `hud/web/app.js`：`libraryItemOf` 同时查 `state.library` 与 `state.videoLibrary`；视频详情联网补全后
+  同步刷新视频库列表；`library_changed` 事件在视频库打开时也会刷新视频库。
+- `WORKFLOW.md`：发布流程改为 `KEY.txt` 用完保留、本机复用，绝不提交/推送/打包；`.gitignore` 已忽略
+  `/KEY.txt`，发布前继续检查暂存区。
+
+### Tests
+
+- 新增 `test_video_import.py`（16 项：时长/宽高解析、编号识别、标题清理、编号直搜、特征匹配、
+  时长不符警告、已入库跳过、导入改名与索引落盘、无编号保留原名等）、`test_video_import_route.py`
+  （8 项：视频库/快照/选择/扫描/执行/405/本地 Range 与错误）、`test_video_library_ui.js`（视频库卡片、
+  视图切换、播放/详情/复制、导入预览/进度/结果、事件分支）。
+- 更新 `test_library_video_ui.js`（本地播放改走 `/api/video/local`，不再断言交给 `playHanime`）。
+- 全量回归：89 个 Python 测试文件、29 个 JavaScript 测试文件全部通过；`node --check`、`check_html.py` 通过。
+
 ## [2.9.0] - 2026-12-26
 
 ### Summary
